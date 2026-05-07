@@ -1,0 +1,182 @@
+.resume-preview {
+  width: 794px;
+  max-width: 100%;
+  margin: 0 auto;
+  padding: 36px 48px;
+  background: #fff;
+  color: #000;
+  font-family: "Times New Roman", serif;
+  font-size: 10pt;
+  line-height: 1.6;
+  box-sizing: border-box;
+}
+
+.resume-header {
+  position: relative;
+}
+
+.resume-name {
+  text-align: center;
+  font-size: 18pt;
+  font-weight: 700;
+  width: 100%;
+}
+
+.resume-top-line {
+  position: relative;
+  min-height: 72px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.resume-photo {
+  width: 72px;
+  height: 72px;
+  object-fit: cover;
+  position: absolute;
+  right: 0;
+  top: 0;
+}
+
+.resume-contact {
+  margin-top: 6px;
+  white-space: nowrap;
+  display: flex;
+  gap: 64px;
+}
+
+.resume-intro {
+  margin-top: 4px;
+}
+
+.resume-section {
+  margin-top: 16px;
+}
+
+.resume-section-title {
+  font-size: 13pt;
+  font-weight: 700;
+  margin-bottom: 4px;
+}
+
+.resume-divider {
+  border-top: 1px solid #111;
+  margin-top: 2px;
+  margin-bottom: 8px;
+}
+
+.resume-work-item {
+  margin-top: 0;
+  margin-bottom: 28px;
+}
+
+.company-line {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  font-size: 11pt;
+  font-weight: 700;
+}
+
+.job-summary {
+  display: inline;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-thickness: 1px;
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.resume-subsection {
+  margin-top: 8px;
+}
+
+.resume-subsection + .resume-subsection {
+  margin-top: 16px;
+}
+
+.resume-subtitle {
+  font-weight: 700;
+}
+
+.resume-group {
+  margin-top: 8px;
+}
+
+.resume-group + .resume-group {
+  margin-top: 16px;
+}
+
+.resume-group-title {
+  font-weight: 700;
+}
+
+.resume-preview ul {
+  margin-top: 0;
+  margin-bottom: 0;
+  padding-left: 0;
+}
+
+.resume-preview li {
+  margin-top: 0;
+  line-height: 1.6;
+}
+
+.resume-preview .module-title {
+  margin: 8px 0 0 0 !important;
+  padding: 0 !important;
+  line-height: 1.6;
+}
+
+.resume-preview .section-label {
+  margin: 0;
+  line-height: 1.6;
+}
+
+.resume-work-item .resume-subsection + .resume-subsection .section-label {
+  margin-top: 0;
+}
+
+.resume-preview .module-list {
+  list-style: none;
+  margin: 0 !important;
+  padding: 0 !important;
+}
+
+.resume-preview .module-list li {
+  position: relative;
+  padding-left: 20px !important;
+  margin: 8px 0 0 0 !important;
+  line-height: 1.6;
+}
+
+.resume-preview .module-list li::before {
+  content: "•";
+  position: absolute;
+  left: 2px;
+  top: 0;
+}
+
+.resume-education-item {
+  margin-top: 4px;
+}
+
+.resume-work-item:last-child {
+  margin-bottom: 0;
+}
+
+.resume-list li {
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.company-header,
+.project-title,
+.ability-title,
+.section-label,
+.resume-section-title {
+  break-after: avoid;
+  page-break-after: avoid;
+}
+

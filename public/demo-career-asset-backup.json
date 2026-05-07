@@ -1,0 +1,216 @@
+{
+  "version": 1,
+  "exportedAt": "2026-05-07T07:08:49.797Z",
+  "personalInfo": {
+    "name": "林然",
+    "avatarBase64": "data:image/png;base64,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",
+    "phone": "8615898647843",
+    "email": "demoyouxiang@126.com",
+    "intro": "围绕 AI 与互联网业务方向发展，具备战略规划、用户运营与商业化增长能力，参与多个 0-1 产品增长与运营体系搭建，擅长通过数据分析识别增长机会，并推动从策略制定到落地执行。",
+    "dataSkills": "POWER BI,SQL,EXCEL",
+    "languageSkills": "普通话,英语"
+  },
+  "workExperiences": [
+    {
+      "id": "705b29eb-025e-4fd5-92ab-9b01a5584bda",
+      "companyName": "光年互动",
+      "isInternship": false,
+      "startTime": "2019.06",
+      "endTime": "2022.02",
+      "department": "",
+      "position": "商业化运营经理",
+      "roleSummary": "",
+      "displayStructureType": "能力结构",
+      "isVisible": true
+    },
+    {
+      "id": "d97c7c11-0562-4be7-bc8c-bca662c2cbd4",
+      "companyName": "星云科技",
+      "isInternship": false,
+      "startTime": "2022.03",
+      "endTime": "至今",
+      "department": "",
+      "position": "增长策略负责人",
+      "roleSummary": "",
+      "displayStructureType": "能力结构",
+      "isVisible": true
+    }
+  ],
+  "coreAchievements": [
+    {
+      "id": "e3c1f054-3315-45d1-83ca-52e7b313d279",
+      "companyId": "d97c7c11-0562-4be7-bc8c-bca662c2cbd4",
+      "companyName": "星云科技",
+      "description": "搭建 AI 社区产品用户增长体系，3个月内核心用户规模提升 220%。"
+    },
+    {
+      "id": "47839b10-7340-4d53-8124-bf5f5c6212b5",
+      "companyId": "705b29eb-025e-4fd5-92ab-9b01a5584bda",
+      "companyName": "光年互动",
+      "description": "推动内容社区商业化项目上线，实现首年营收破千万。"
+    }
+  ],
+  "atomicExperiences": [
+    {
+      "id": "67dd2217-fd86-41f7-a4e9-25f6578eff66",
+      "name": "经历4",
+      "companyId": "705b29eb-025e-4fd5-92ab-9b01a5584bda",
+      "projectName": "",
+      "primaryCapability": "用户运营",
+      "secondaryCapabilities": [
+        "业务策略"
+      ],
+      "resultTag": "增长",
+      "statement": "主导多个增长活动策划与落地。",
+      "companyName": "光年互动"
+    },
+    {
+      "id": "256cc5a6-3012-4b96-bf38-23788b760647",
+      "name": "经历3",
+      "companyId": "705b29eb-025e-4fd5-92ab-9b01a5584bda",
+      "projectName": "",
+      "primaryCapability": "商业化增长",
+      "secondaryCapabilities": [
+        "用户运营"
+      ],
+      "resultTag": "变现",
+      "statement": "优化用户转化路径，提升 ARPU。",
+      "companyName": "光年互动"
+    },
+    {
+      "id": "6bea5bce-1b98-4253-9f2b-493a2f4fbb16",
+      "name": "经历2",
+      "companyId": "705b29eb-025e-4fd5-92ab-9b01a5584bda",
+      "projectName": "",
+      "primaryCapability": "业务策略",
+      "secondaryCapabilities": [
+        "商业化增长"
+      ],
+      "resultTag": "增长",
+      "statement": "负责广告与会员业务增长策略。",
+      "companyName": "光年互动"
+    },
+    {
+      "id": "7ae3590f-f7ad-4905-a14d-9203c10e0d5c",
+      "name": "经历1",
+      "companyId": "705b29eb-025e-4fd5-92ab-9b01a5584bda",
+      "projectName": "",
+      "primaryCapability": "用户运营",
+      "secondaryCapabilities": [
+        "业务策略"
+      ],
+      "resultTag": "效率",
+      "statement": "设计创作者激励机制，提升内容供给效率。",
+      "companyName": "光年互动"
+    },
+    {
+      "id": "be1df05d-09fd-4293-b87a-a2fc54744215",
+      "name": "经历4",
+      "companyId": "d97c7c11-0562-4be7-bc8c-bca662c2cbd4",
+      "projectName": "",
+      "primaryCapability": "用户运营",
+      "secondaryCapabilities": [],
+      "resultTag": "增长",
+      "statement": "联动产品与运营团队优化拉新链路。",
+      "companyName": "星云科技"
+    },
+    {
+      "id": "7e1beff8-1d07-45c3-84c4-614a76afde15",
+      "name": "经历3",
+      "companyId": "d97c7c11-0562-4be7-bc8c-bca662c2cbd4",
+      "projectName": "",
+      "primaryCapability": "用户运营",
+      "secondaryCapabilities": [],
+      "resultTag": "增长",
+      "statement": "搭建数据分析看板，监控用户生命周期指标。",
+      "companyName": "星云科技"
+    },
+    {
+      "id": "bc286fea-1bd4-4a5f-8478-d4c443f84d76",
+      "name": "经历2",
+      "companyId": "d97c7c11-0562-4be7-bc8c-bca662c2cbd4",
+      "projectName": "",
+      "primaryCapability": "商业化增长",
+      "secondaryCapabilities": [
+        "用户运营"
+      ],
+      "resultTag": "变现",
+      "statement": "设计会员订阅与积分体系，提升用户付费转化。",
+      "companyName": "星云科技"
+    },
+    {
+      "id": "4262421f-318a-45f8-a2b7-439935ce79a7",
+      "name": "经历1",
+      "companyId": "d97c7c11-0562-4be7-bc8c-bca662c2cbd4",
+      "projectName": "",
+      "primaryCapability": "用户运营",
+      "secondaryCapabilities": [],
+      "resultTag": "增长",
+      "statement": "建立用户分层运营模型，提升高价值用户留存率。",
+      "companyName": "星云科技"
+    }
+  ],
+  "abilityTags": [
+    {
+      "id": "a84c11e6-3714-41ea-88bc-8634524756fe",
+      "name": "行业研究",
+      "description": "",
+      "useAsResumeModule": true
+    },
+    {
+      "id": "6ab91262-673d-4099-8d8a-36bb2794bfd0",
+      "name": "用户运营",
+      "description": "",
+      "useAsResumeModule": true
+    },
+    {
+      "id": "171e26c0-6ee5-45a3-a422-05f39ce13137",
+      "name": "业务策略",
+      "description": "",
+      "useAsResumeModule": true
+    },
+    {
+      "id": "939aa5d6-65af-4bac-88c0-71a6b823d4b9",
+      "name": "商业化增长",
+      "description": "",
+      "useAsResumeModule": true
+    }
+  ],
+  "resultTags": [
+    {
+      "id": "2cfee53e-57da-494a-b644-337e6ba77715",
+      "name": "降本增收"
+    },
+    {
+      "id": "44e37bcb-8d74-4e9c-a042-7c9e7594644f",
+      "name": "增长"
+    },
+    {
+      "id": "4367bdde-56e2-48ad-a3cb-878fb9f1001c",
+      "name": "变现"
+    },
+    {
+      "id": "735a5028-d9d1-429f-afac-23e2e4100327",
+      "name": "效率"
+    },
+    {
+      "id": "948e0967-7149-46fa-8918-4868fcff4391",
+      "name": "体验优化"
+    }
+  ],
+  "educationExperiences": [
+    {
+      "id": "9ef096a1-96e9-493b-bcad-cba02a0d4fe0",
+      "schoolName": "华东师范大学",
+      "degree": "本科",
+      "major": "市场营销",
+      "startTime": "2015.09",
+      "endTime": "2019.07",
+      "note": ""
+    }
+  ],
+  "resumeVersions": {
+    "sectionOrder": []
+  },
+  "matchRules": null
+}
