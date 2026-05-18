@@ -17,7 +17,7 @@ type WorkExperience = {
   isVisible: boolean
 }
 
-type WorkExperienceForm = Omit<WorkExperience, 'id'>
+type WorkExperienceForm = Omit<WorkExperience, 'id' | 'displayStructureType'>
 
 const DEFAULT_FORM: WorkExperienceForm = {
   companyName: '',
@@ -27,7 +27,6 @@ const DEFAULT_FORM: WorkExperienceForm = {
   department: '',
   position: '',
   roleSummary: '',
-  displayStructureType: '能力结构',
   isVisible: true,
 }
 
@@ -95,7 +94,12 @@ export function WorkExperiencePage() {
       return
     }
 
-    const normalized: WorkExperienceForm = {
+    const displayStructureType: DisplayStructureType =
+      editingId !== null
+        ? (items.find((item) => item.id === editingId)?.displayStructureType ?? '能力结构')
+        : '能力结构'
+
+    const normalized: Omit<WorkExperience, 'id'> = {
       companyName: form.companyName.trim(),
       isInternship: form.isInternship,
       startTime: form.startTime.trim(),
@@ -103,7 +107,7 @@ export function WorkExperiencePage() {
       department: form.department.trim(),
       position: form.position.trim(),
       roleSummary: form.roleSummary.trim(),
-      displayStructureType: form.displayStructureType,
+      displayStructureType,
       isVisible: form.isVisible,
     }
 
@@ -133,7 +137,6 @@ export function WorkExperiencePage() {
       department: item.department,
       position: item.position,
       roleSummary: item.roleSummary,
-      displayStructureType: item.displayStructureType,
       isVisible: item.isVisible,
     })
     setIsDrawerOpen(true)
@@ -152,6 +155,13 @@ export function WorkExperiencePage() {
     setIsDrawerOpen(true)
   }
 
+  const handleResetPageData = () => {
+    if (!window.confirm('确定清空所有工作经历吗？此操作不可撤销。')) return
+    setItems([])
+    resetForm()
+    setIsDrawerOpen(false)
+  }
+
   const handleCloseDrawer = () => {
     resetForm()
     setIsDrawerOpen(false)
@@ -167,13 +177,22 @@ export function WorkExperiencePage() {
             {visibleCount} 条。
           </p>
         </div>
-        <button
-          type="button"
-          onClick={handleOpenCreate}
-          className="shrink-0 rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800"
-        >
-          + 新增
-        </button>
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={handleResetPageData}
+            className="rounded-md border border-slate-300 px-4 py-2 text-sm text-slate-700 hover:bg-slate-100"
+          >
+            重置
+          </button>
+          <button
+            type="button"
+            onClick={handleOpenCreate}
+            className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800"
+          >
+            + 新增
+          </button>
+        </div>
       </div>
 
       <section className="space-y-3">
@@ -200,7 +219,6 @@ export function WorkExperiencePage() {
                   <th className="px-3 py-2 font-medium">公司</th>
                   <th className="px-3 py-2 font-medium">部门 / 职位</th>
                   <th className="px-3 py-2 font-medium">时间</th>
-                  <th className="px-3 py-2 font-medium">展示结构类型</th>
                   <th className="px-3 py-2 font-medium">状态</th>
                   <th className="px-3 py-2 font-medium">操作</th>
                 </tr>
@@ -222,9 +240,6 @@ export function WorkExperiencePage() {
                       )}
                     </td>
                     <td className="px-3 py-2 align-top text-slate-700">{getTimeDisplay(item)}</td>
-                    <td className="px-3 py-2 align-top text-slate-700">
-                      {item.displayStructureType}
-                    </td>
                     <td className="px-3 py-2 align-top text-slate-700">
                       {item.isVisible ? '展示' : '隐藏'}
                     </td>
@@ -328,23 +343,6 @@ export function WorkExperiencePage() {
                   />
                 </label>
 
-                <label className="space-y-1">
-                  <span className="text-sm text-slate-700">展示结构类型 *</span>
-                  <select
-                    className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm outline-none focus:border-slate-500"
-                    value={form.displayStructureType}
-                    onChange={(event) =>
-                      updateField(
-                        'displayStructureType',
-                        event.target.value as DisplayStructureType,
-                      )
-                    }
-                  >
-                    <option value="能力结构">能力结构</option>
-                    <option value="项目结构">项目结构</option>
-                    <option value="简单 bullet point">简单 bullet point</option>
-                  </select>
-                </label>
               </div>
 
               <label className="space-y-1">

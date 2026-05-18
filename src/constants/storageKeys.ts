@@ -12,6 +12,11 @@ export const STORAGE_KEYS = {
   resumeSectionOrder: 'resume_builder_section_order',
   /** 预留：多版本简历快照等 */
   resumeVersions: 'resumeVersions',
+  /** 可选 AI 能力（用户本地配置，不上传服务器） */
+  aiProvider: 'aiProvider',
+  aiApiKey: 'aiApiKey',
+  aiBaseUrl: 'aiBaseUrl',
+  aiModel: 'aiModel',
 } as const
 
 export const LEGACY_STORAGE_KEYS = {

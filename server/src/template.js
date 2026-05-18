@@ -8,6 +8,57 @@ const escapeHtml = (value = '') =>
 
 const safeList = (input) => (Array.isArray(input) ? input : [])
 
+const splitTags = (raw) =>
+  String(raw || '')
+    .split(/[，,]/)
+    .map((x) => x.trim())
+    .filter(Boolean)
+
+const hasBulletText = (t) => String(t ?? '').trim().length > 0
+
+function sectionHasProjectExperience(section) {
+  return safeList(section?.projectBlocks).some((p) => safeList(p?.bullets).some((bl) => hasBulletText(bl?.text)))
+}
+
+function sectionHasKeyWorkExperience(section) {
+  const dt = section?.displayType || '简单 bullet point'
+  if (dt === '能力结构') {
+    return safeList(section?.abilityBlocks).some((b) => safeList(b?.bullets).some((bl) => hasBulletText(bl?.text)))
+  }
+  return safeList(section?.bullets).some((bl) => hasBulletText(bl?.text))
+}
+
+/** 与前端 resumeKeyWorkVisibility 一致：关键工作或项目经历任一侧有内容 */
+function companySectionHasAtomicBullets(section) {
+  return sectionHasProjectExperience(section) || sectionHasKeyWorkExperience(section)
+}
+
+function personalSkillRowsHtml(personal) {
+  const rows = []
+  const t1 = splitTags(personal.toolSkills).join(' ｜ ')
+  if (t1) rows.push(`<div>工具技能：${escapeHtml(t1)}</div>`)
+  const t2 = splitTags(personal.languageSkills).join(' ｜ ')
+  if (t2) rows.push(`<div>语言能力：${escapeHtml(t2)}</div>`)
+  const t3 = splitTags(personal.professionalCerts).join(' ｜ ')
+  if (t3) rows.push(`<div>专业认证：${escapeHtml(t3)}</div>`)
+  return rows.join('')
+}
+
+/** 与前端 resumeCoreCapabilityAggregate.filterDisplayableCapabilityTags 一致 */
+function filterDisplayableCapabilityTags(arr) {
+  const list = safeList(arr)
+  const seen = new Set()
+  const out = []
+  for (const x of list) {
+    const t = String(x ?? '').trim()
+    if (!t || t === '-') continue
+    if (seen.has(t)) continue
+    seen.add(t)
+    out.push(t)
+  }
+  return out
+}
+
 const renderBullets = (items) => {
   if (!items.length) return ''
   return `
@@ -19,31 +70,60 @@ const renderBullets = (items) => {
   `
 }
 
+const coreAchievementTextsFromSection = (section) => {
+  const raw = safeList(section?.coreAchievements)
+  return raw
+    .map((x) => {
+      if (typeof x === 'string') return x
+      if (x && typeof x === 'object') return String(x.text ?? '')
+      return ''
+    })
+    .filter((t) => hasBulletText(t))
+}
+
 export const renderResumeHtml = (payload = {}) => {
   const personal = payload.personal ?? {}
   const selectedCapabilities = safeList(payload.selectedCapabilities)
+  const resumeCoreCaps = filterDisplayableCapabilityTags(selectedCapabilities)
+  const skillRowsHtml = personalSkillRowsHtml(personal)
+  const hasCapabilitySection = resumeCoreCaps.length > 0 || skillRowsHtml.length > 0
   const draftSections = safeList(payload?.draft?.sections)
   const educations = safeList(payload.educations)
-  const dataSkills = String(personal.dataSkills || '')
-    .split(/[，,]/)
-    .map((x) => x.trim())
-    .filter(Boolean)
-  const languageSkills = String(personal.languageSkills || '')
-    .split(/[，,]/)
-    .map((x) => x.trim())
-    .filter(Boolean)
 
   const sectionsHtml = draftSections
     .map((section) => {
-      const coreAchievements = safeList(section?.coreAchievements)
+      const coreAchievementTexts = coreAchievementTextsFromSection(section)
       const abilityBlocks = safeList(section?.abilityBlocks)
       const projectBlocks = safeList(section?.projectBlocks)
       const bullets = safeList(section?.bullets)
       const displayType = section?.displayType || '简单 bullet point'
+      const hasKeyWork = companySectionHasAtomicBullets(section)
+      const hasProject = sectionHasProjectExperience(section)
+      const hasNonProjectKeyWork = sectionHasKeyWorkExperience(section)
 
-      const detailHtml =
-        displayType === '能力结构'
-          ? abilityBlocks
+      const keyWorkHtml =
+        !hasNonProjectKeyWork
+          ? ''
+          : `<div class="label">关键工作：</div>${
+              displayType === '能力结构'
+                ? abilityBlocks
+                    .map((block) => {
+                      const blockBullets = safeList(block?.bullets).map((b) => b?.text || '')
+                      return `
+                  <div class="sub-block">
+                    <div class="sub-title">${escapeHtml(block?.title || '')}</div>
+                    ${renderBullets(blockBullets)}
+                  </div>
+                `
+                    })
+                    .join('')
+                : renderBullets(bullets.map((b) => b?.text || ''))
+            }`
+
+      const projectHtml =
+        !hasProject
+          ? ''
+          : `<div class="label"${hasNonProjectKeyWork ? ' style="margin-top:10px"' : ''}>项目经历：</div>${projectBlocks
               .map((block) => {
                 const blockBullets = safeList(block?.bullets).map((b) => b?.text || '')
                 return `
@@ -53,20 +133,9 @@ export const renderResumeHtml = (payload = {}) => {
                   </div>
                 `
               })
-              .join('')
-          : displayType === '项目结构'
-            ? projectBlocks
-                .map((block) => {
-                  const blockBullets = safeList(block?.bullets).map((b) => b?.text || '')
-                  return `
-                    <div class="sub-block">
-                      <div class="sub-title">${escapeHtml(block?.title || '')}</div>
-                      ${renderBullets(blockBullets)}
-                    </div>
-                  `
-                })
-                .join('')
-            : renderBullets(bullets.map((b) => b?.text || ''))
+              .join('')}`
+
+      const detailHtml = !hasKeyWork ? '' : `${keyWorkHtml}${projectHtml}`
 
       return `
         <section class="company">
@@ -75,13 +144,12 @@ export const renderResumeHtml = (payload = {}) => {
             <div class="company-time">${escapeHtml(section?.timeText || '')}</div>
           </div>
           <div class="position">${escapeHtml(section?.departmentPosition || '')}</div>
-          ${section?.roleSummary ? `<div class="summary">${escapeHtml(section.roleSummary)}</div>` : ''}
+          ${String(section?.roleSummary ?? '').trim() ? `<div class="summary">${escapeHtml(section.roleSummary)}</div>` : ''}
           ${
-            coreAchievements.length
-              ? `<div class="label">核心成果：</div>${renderBullets(coreAchievements)}`
+            coreAchievementTexts.length
+              ? `<div class="label">核心成果：</div>${renderBullets(coreAchievementTexts)}`
               : ''
           }
-          ${displayType === '能力结构' ? '<div class="label">关键工作：</div>' : ''}
           ${detailHtml}
         </section>
       `
@@ -146,13 +214,16 @@ export const renderResumeHtml = (payload = {}) => {
       ${personal.intro ? `<div class="muted">${escapeHtml(personal.intro)}</div>` : ''}
     </header>
 
-    <section>
+    ${
+      hasCapabilitySection
+        ? `<section>
       <div class="section-title">能力标签</div>
       <hr class="divider" />
-      <div>核心能力：${escapeHtml(selectedCapabilities.join(' ｜ ') || '-')}</div>
-      <div>数据分析能力：${escapeHtml(dataSkills.join(' ｜ ') || '-')}</div>
-      <div>语言能力：${escapeHtml(languageSkills.join(' ｜ ') || '-')}</div>
-    </section>
+      ${resumeCoreCaps.length ? `<div>核心能力：${escapeHtml(resumeCoreCaps.join(' ｜ '))}</div>` : ''}
+      ${skillRowsHtml}
+    </section>`
+        : ''
+    }
 
     <section>
       <div class="section-title">工作经历</div>

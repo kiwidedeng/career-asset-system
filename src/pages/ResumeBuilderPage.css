@@ -180,3 +180,29 @@
   page-break-after: avoid;
 }
 
+/* AI 匹配：轻量说明气泡（左侧指向按钮） */
+.ai-match-help-bubble {
+  overflow: visible;
+}
+.ai-match-help-bubble::before,
+.ai-match-help-bubble::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: 0;
+  height: 0;
+  border-style: solid;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+.ai-match-help-bubble::before {
+  margin-left: -8px;
+  border-width: 7px 8px 7px 0;
+  border-color: transparent #e2e8f0 transparent transparent;
+}
+.ai-match-help-bubble::after {
+  margin-left: -6px;
+  border-width: 6px 7px 6px 0;
+  border-color: transparent #fff transparent transparent;
+}

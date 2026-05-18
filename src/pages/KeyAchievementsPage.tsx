@@ -13,16 +13,27 @@ type KeyAchievement = {
   companyId: string
   companyName: string
   description: string
+  /** 是否在简历中展示；缺省为 true（兼容旧数据） */
+  showInResume?: boolean
 }
 
 type KeyAchievementForm = {
   companyId: string
   description: string
+  showInResume: boolean
 }
 
 const DEFAULT_FORM: KeyAchievementForm = {
   companyId: '',
   description: '',
+  showInResume: true,
+}
+
+function normalizeKeyAchievement(item: KeyAchievement): KeyAchievement {
+  return {
+    ...item,
+    showInResume: item.showInResume !== false,
+  }
 }
 
 function getCompanyDisplayName(company: WorkExperienceOption) {
@@ -48,7 +59,7 @@ export function KeyAchievementsPage() {
       STORAGE_KEYS.coreAchievements,
       [],
       [LEGACY_STORAGE_KEYS.coreAchievements],
-    ),
+    ).map(normalizeKeyAchievement),
   )
   const [form, setForm] = useState<KeyAchievementForm>(DEFAULT_FORM)
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -104,6 +115,13 @@ export function KeyAchievementsPage() {
     setErrorMessage('')
   }
 
+  const handleResetPageData = () => {
+    if (!window.confirm('确定清空所有核心成果吗？此操作不可撤销。')) return
+    setItems([])
+    resetForm()
+    setIsDrawerOpen(false)
+  }
+
   const handleOpenCreate = () => {
     resetForm()
     if (workCompanies.length > 0) {
@@ -136,22 +154,24 @@ export function KeyAchievementsPage() {
       setItems((prev) =>
         prev.map((item) =>
           item.id === editingId
-            ? {
+            ? normalizeKeyAchievement({
                 ...item,
                 companyId: form.companyId,
                 companyName,
                 description: form.description.trim(),
-              }
+                showInResume: form.showInResume,
+              })
             : item,
         ),
       )
     } else {
-      const newItem: KeyAchievement = {
+      const newItem: KeyAchievement = normalizeKeyAchievement({
         id: crypto.randomUUID(),
         companyId: form.companyId,
         companyName,
         description: form.description.trim(),
-      }
+        showInResume: form.showInResume,
+      })
       setItems((prev) => [newItem, ...prev])
     }
 
@@ -159,10 +179,12 @@ export function KeyAchievementsPage() {
   }
 
   const handleEdit = (item: KeyAchievement) => {
+    const n = normalizeKeyAchievement(item)
     setEditingId(item.id)
     setForm({
-      companyId: item.companyId,
-      description: item.description,
+      companyId: n.companyId,
+      description: n.description,
+      showInResume: n.showInResume !== false,
     })
     setErrorMessage('')
     setIsDrawerOpen(true)
@@ -184,13 +206,22 @@ export function KeyAchievementsPage() {
             用于总结每家公司最重要的业务结果，可选填写，生成简历时展示在关键工作之前。
           </p>
         </div>
-        <button
-          type="button"
-          onClick={handleOpenCreate}
-          className="shrink-0 rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800"
-        >
-          + 新增
-        </button>
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={handleResetPageData}
+            className="rounded-md border border-slate-300 px-4 py-2 text-sm text-slate-700 hover:bg-slate-100"
+          >
+            重置
+          </button>
+          <button
+            type="button"
+            onClick={handleOpenCreate}
+            className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800"
+          >
+            + 新增
+          </button>
+        </div>
       </div>
 
       {workCompanies.length === 0 ? (
@@ -214,12 +245,33 @@ export function KeyAchievementsPage() {
                   {group.companyLabel}
                 </div>
                 <div className="space-y-2">
-                  {group.records.map((record) => (
+                  {group.records.map((record) => {
+                    const n = normalizeKeyAchievement(record)
+                    return (
                     <div
                       key={record.id}
                       className="flex items-start justify-between gap-4 rounded-md border border-slate-100 bg-slate-50 px-3 py-2"
                     >
-                      <div className="min-w-0 text-sm text-slate-800">{record.description}</div>
+                      <div className="min-w-0 flex-1 space-y-2">
+                        <div className="text-sm text-slate-800">{n.description}</div>
+                        <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-600">
+                          <input
+                            type="checkbox"
+                            className="h-3.5 w-3.5 rounded border-slate-300 text-slate-900"
+                            checked={n.showInResume !== false}
+                            onChange={(e) =>
+                              setItems((prev) =>
+                                prev.map((it) =>
+                                  it.id === record.id
+                                    ? normalizeKeyAchievement({ ...it, showInResume: e.target.checked })
+                                    : it,
+                                ),
+                              )
+                            }
+                          />
+                          展示在简历中
+                        </label>
+                      </div>
                       <div className="shrink-0 space-x-2">
                         <button
                           type="button"
@@ -237,7 +289,8 @@ export function KeyAchievementsPage() {
                         </button>
                       </div>
                     </div>
-                  ))}
+                    )
+                  })}
                 </div>
               </div>
             ))}
@@ -299,6 +352,18 @@ export function KeyAchievementsPage() {
                   }
                   placeholder="请输入该公司的核心成果总结"
                 />
+              </label>
+
+              <label className="flex cursor-pointer items-center gap-2 text-sm text-slate-700">
+                <input
+                  type="checkbox"
+                  className="h-4 w-4 rounded border-slate-300 text-slate-900"
+                  checked={form.showInResume}
+                  onChange={(e) =>
+                    setForm((prev) => ({ ...prev, showInResume: e.target.checked }))
+                  }
+                />
+                展示在简历中
               </label>
 
               <div className="flex items-center gap-3 pt-1">

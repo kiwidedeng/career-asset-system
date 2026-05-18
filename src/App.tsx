@@ -12,6 +12,8 @@ import { KeyAchievementsPage } from './pages/KeyAchievementsPage'
 import { AtomicExperiencesPage } from './pages/AtomicExperiencesPage'
 import { CapabilitiesPage } from './pages/CapabilitiesPage'
 import { EducationExperiencesPage } from './pages/EducationExperiencesPage'
+import { AiSettingsPage } from './pages/AiSettingsPage'
+import { ResumeSmartImportPage } from './pages/ResumeSmartImportPage'
 
 export default function App() {
   return (
@@ -28,6 +30,8 @@ export default function App() {
           <Route path="/data/atomic-experiences" element={<AtomicExperiencesPage />} />
           <Route path="/data/capabilities" element={<CapabilitiesPage />} />
           <Route path="/data/education" element={<EducationExperiencesPage />} />
+          <Route path="/data/resume-smart-import" element={<ResumeSmartImportPage />} />
+          <Route path="/ai/settings" element={<AiSettingsPage />} />
           <Route path="/data/profile-photo" element={<PlaceholderPage title="简历照片" />} />
           <Route path="/tools/excel-import" element={<PlaceholderPage title="Excel导入" />} />
           <Route path="/settings" element={<SettingsPage />} />

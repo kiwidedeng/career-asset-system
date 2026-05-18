@@ -1,5 +1,13 @@
 import { Document, Font, Image, Page, StyleSheet, Text, View } from '@react-pdf/renderer'
 import { ENABLE_PDF_NUMBER_BOLD } from '../../constants/pdfExportFlags'
+import { getPersonalResumeSkillLines, normalizePersonalInfoFromStorage } from '../../utils/personalInfoStorage'
+import { coreAchievementLinesToTexts } from '../../utils/resumeDraftCoreLines'
+import { filterDisplayableCapabilityTags } from '../../utils/resumeCoreCapabilityAggregate'
+import {
+  companySectionHasAtomicBullets,
+  sectionHasKeyWorkExperience,
+  sectionHasProjectExperience,
+} from '../../utils/resumeKeyWorkVisibility'
 import notoSansSCRegular from '../../assets/fonts/NotoSansSC-Regular.woff'
 import notoSansSCBold from '@fontsource/noto-sans-sc/files/noto-sans-sc-chinese-simplified-700-normal.woff'
 
@@ -9,8 +17,9 @@ type PersonalInfo = {
   phone: string
   email: string
   intro: string
-  dataSkills: string
+  toolSkills: string
   languageSkills: string
+  professionalCerts: string
 }
 
 type Bullet = { id: string; atomicId: string; text: string }
@@ -22,10 +31,11 @@ type CompanySection = {
   departmentPosition: string
   roleSummary: string
   displayType: '能力结构' | '项目结构' | '简单 bullet point'
-  coreAchievements: string[]
+  /** 支持 string[] 或 { id, text }[]（与简历编辑区 draft 一致） */
+  coreAchievements?: unknown
   abilityBlocks: AbilityBlock[]
-  projectBlocks: { id: string; title: string; bullets: Bullet[] }[]
   bullets: Bullet[]
+  projectBlocks: { id: string; title: string; sourceProjectKey?: string; bullets: Bullet[] }[]
 }
 type ResumeDraft = { sections: CompanySection[] }
 type EducationExperience = {
@@ -217,13 +227,6 @@ const styles = StyleSheet.create({
   contactLine: { fontSize: 10, flexShrink: 0 },
 })
 
-/** 低风险：仅在能力/语言行上各执行几次。 */
-const parseTags = (raw: string) =>
-  raw
-    .split(/[，,]/)
-    .map((item) => item.trim())
-    .filter(Boolean)
-
 const TextWithBoldNumbers = ({
   text,
   style,
@@ -277,16 +280,17 @@ const BulletList = ({ items, topSpacing }: { items: string[]; topSpacing?: numbe
 const isValidBase64Image = (value: string) => /^data:image\/[a-zA-Z+.-]+;base64,/.test(value)
 
 export function ResumePDFDocument({ data }: { data?: ResumePDFData }) {
-  const personal = data?.personal ?? {}
+  const personalRaw = data?.personal ?? {}
+  const personalNorm = normalizePersonalInfoFromStorage(personalRaw)
   const selectedCapabilities = Array.isArray(data?.selectedCapabilities) ? data?.selectedCapabilities : []
+  const resumeCoreCapabilityTags = filterDisplayableCapabilityTags(selectedCapabilities)
   const draftSections = Array.isArray(data?.draft?.sections) ? data?.draft?.sections : []
   const educationExperiences = Array.isArray(data?.educations) ? data?.educations : []
 
-  const rawPhoto = typeof personal.avatarBase64 === 'string' ? personal.avatarBase64 : ''
+  const rawPhoto = typeof personalNorm.avatarBase64 === 'string' ? personalNorm.avatarBase64 : ''
   const resumePhoto = isValidBase64Image(rawPhoto) ? rawPhoto : ''
-  const core = selectedCapabilities.join(' ｜ ') || '-'
-  const dataSkillsText = parseTags(typeof personal.dataSkills === 'string' ? personal.dataSkills : '').join(' ｜ ') || '-'
-  const lang = parseTags(typeof personal.languageSkills === 'string' ? personal.languageSkills : '').join(' ｜ ') || '-'
+  const extraSkillLines = getPersonalResumeSkillLines(personalNorm)
+  const showCapabilitySection = resumeCoreCapabilityTags.length > 0 || extraSkillLines.length > 0
   /** 中风险：每条 PDF 渲染排序一次，数据量通常很小。 */
   const sortedEducations = [...educationExperiences].sort((a, b) =>
     `${b.startTime}-${b.endTime}`.localeCompare(`${a.startTime}-${a.endTime}`),
@@ -297,7 +301,7 @@ export function ResumePDFDocument({ data }: { data?: ResumePDFData }) {
       <Page size="A4" style={styles.page} wrap>
         <View style={styles.header}>
           <View style={styles.topLine}>
-            <TextWithBoldNumbers text={personal?.name || '姓名'} style={styles.name} />
+            <TextWithBoldNumbers text={personalNorm.name || '姓名'} style={styles.name} />
             {resumePhoto ? (
               <View style={styles.photoWrap}>
                 <Image src={resumePhoto} style={styles.photo} />
@@ -305,27 +309,39 @@ export function ResumePDFDocument({ data }: { data?: ResumePDFData }) {
             ) : null}
           </View>
           <View style={styles.contact}>
-            <TextWithBoldNumbers text={`Phone：${personal?.phone || '-'}`} style={styles.contactLine} />
-            <TextWithBoldNumbers text={`E-Mail：${personal?.email || '-'}`} style={styles.contactLine} />
+            <TextWithBoldNumbers text={`Phone：${personalNorm.phone || '-'}`} style={styles.contactLine} />
+            <TextWithBoldNumbers text={`E-Mail：${personalNorm.email || '-'}`} style={styles.contactLine} />
           </View>
-          {personal?.intro ? <TextWithBoldNumbers text={personal.intro} style={styles.intro} /> : null}
+          {personalNorm.intro ? <TextWithBoldNumbers text={personalNorm.intro} style={styles.intro} /> : null}
         </View>
 
-        <View style={styles.sectionModule}>
-          <TextWithBoldNumbers text="能力标签" style={styles.sectionTitle} />
-          <View style={styles.divider} />
-          <View style={styles.sectionBodyTight}>
-            <TextWithBoldNumbers text={`核心能力：${core}`} style={styles.paragraph} />
-            <TextWithBoldNumbers text={`数据分析能力：${dataSkillsText}`} style={styles.paragraph} />
-            <TextWithBoldNumbers text={`语言能力：${lang}`} style={styles.paragraph} />
+        {showCapabilitySection ? (
+          <View style={styles.sectionModule}>
+            <TextWithBoldNumbers text="能力标签" style={styles.sectionTitle} />
+            <View style={styles.divider} />
+            <View style={styles.sectionBodyTight}>
+              {resumeCoreCapabilityTags.length > 0 ? (
+                <TextWithBoldNumbers
+                  text={`核心能力：${resumeCoreCapabilityTags.join(' ｜ ')}`}
+                  style={styles.paragraph}
+                />
+              ) : null}
+              {extraSkillLines.map((row) => (
+                <TextWithBoldNumbers
+                  key={row.label}
+                  text={`${row.label}：${row.value}`}
+                  style={styles.paragraph}
+                />
+              ))}
+            </View>
           </View>
-        </View>
+        ) : null}
 
         <View style={styles.sectionModule}>
           <TextWithBoldNumbers text="工作经历" style={styles.sectionTitle} />
           <View style={styles.divider} />
           {draftSections.map((s, index) => {
-            const coreAchievements = Array.isArray(s?.coreAchievements) ? s.coreAchievements : []
+            const coreAchievementTexts = coreAchievementLinesToTexts(s?.coreAchievements)
             const abilityBlocks = Array.isArray(s?.abilityBlocks) ? s.abilityBlocks : []
             const projectBlocks = Array.isArray(s?.projectBlocks) ? s.projectBlocks : []
             const bullets = Array.isArray(s?.bullets) ? s.bullets : []
@@ -341,58 +357,71 @@ export function ResumePDFDocument({ data }: { data?: ResumePDFData }) {
                 <TextWithBoldNumbers text={s?.timeText || ''} style={styles.time} />
               </View>
               <TextWithBoldNumbers text={s?.departmentPosition || ''} style={styles.position} />
-              {s?.roleSummary ? <TextWithBoldNumbers text={s.roleSummary} style={styles.summary} /> : null}
+              {String(s?.roleSummary ?? '').trim() ? (
+                <TextWithBoldNumbers text={s.roleSummary} style={styles.summary} />
+              ) : null}
 
-              {coreAchievements.length > 0 ? (
+              {coreAchievementTexts.length > 0 ? (
                 <View style={styles.coreAchievementsWrap}>
                   <TextWithBoldNumbers text="核心成果：" style={styles.blockTitle} />
-                  <BulletList items={coreAchievements} />
+                  <BulletList items={coreAchievementTexts} />
                 </View>
               ) : null}
 
-              {displayType === '能力结构' ? (
+              {companySectionHasAtomicBullets(s) ? (
                 <>
-                  <TextWithBoldNumbers text="关键工作：" style={styles.keyWorkTitle} />
-                  {abilityBlocks.map((b, bi) => (
-                    <View key={b.id} style={bi > 0 ? [styles.abilityBlock, styles.abilityBlockGap] : styles.abilityBlock}>
+                  {sectionHasKeyWorkExperience(s) ? (
+                    <>
+                      <TextWithBoldNumbers text="关键工作：" style={styles.keyWorkTitle} />
+
+                      {displayType === '能力结构'
+                        ? abilityBlocks.map((b, bi) => (
+                            <View key={b.id} style={bi > 0 ? [styles.abilityBlock, styles.abilityBlockGap] : styles.abilityBlock}>
+                              <TextWithBoldNumbers
+                                text={b.title || ''}
+                                style={styles.abilityTitle}
+                                minPresenceAhead={44}
+                              />
+                              <BulletList items={(Array.isArray(b.bullets) ? b.bullets : []).map((bl) => bl.text || '')} />
+                            </View>
+                          ))
+                        : null}
+
+                      {displayType !== '能力结构' ? (
+                        <BulletList
+                          items={bullets.map((bl) => bl.text || '')}
+                          topSpacing={0}
+                        />
+                      ) : null}
+                    </>
+                  ) : null}
+
+                  {sectionHasProjectExperience(s) ? (
+                    <>
                       <TextWithBoldNumbers
-                        text={b.title || ''}
-                        style={styles.abilityTitle}
-                        minPresenceAhead={44}
+                        text="项目经历："
+                        style={
+                          sectionHasKeyWorkExperience(s)
+                            ? [styles.keyWorkTitle, { marginTop: 12 }]
+                            : styles.keyWorkTitle
+                        }
                       />
-                      <BulletList items={(Array.isArray(b.bullets) ? b.bullets : []).map((bl) => bl.text || '')} />
-                    </View>
-                  ))}
+                      {projectBlocks.map((p, pi) => (
+                        <View
+                          key={p.id}
+                          style={pi > 0 ? [styles.projectBlockWrap, styles.abilityBlockGap] : styles.projectBlockWrap}
+                        >
+                          <TextWithBoldNumbers
+                            text={p.title || ''}
+                            style={styles.abilityTitle}
+                            minPresenceAhead={44}
+                          />
+                          <BulletList items={(Array.isArray(p.bullets) ? p.bullets : []).map((bl) => bl.text || '')} />
+                        </View>
+                      ))}
+                    </>
+                  ) : null}
                 </>
-              ) : null}
-
-              {displayType === '项目结构'
-                ? projectBlocks.map((p, pi) => (
-                    <View
-                      key={p.id}
-                      style={
-                        pi === 0 && coreAchievements.length > 0
-                          ? [styles.projectBlockWrap, { marginTop: 8 }]
-                          : pi > 0
-                            ? [styles.projectBlockWrap, styles.abilityBlockGap]
-                            : styles.projectBlockWrap
-                      }
-                    >
-                      <TextWithBoldNumbers
-                        text={p.title || ''}
-                        style={styles.abilityTitle}
-                        minPresenceAhead={44}
-                      />
-                      <BulletList items={(Array.isArray(p.bullets) ? p.bullets : []).map((bl) => bl.text || '')} />
-                    </View>
-                  ))
-                : null}
-
-              {displayType === '简单 bullet point' ? (
-                <BulletList
-                  items={bullets.map((bl) => bl.text || '')}
-                  topSpacing={coreAchievements.length > 0 ? 8 : 0}
-                />
               ) : null}
             </View>
           )})}

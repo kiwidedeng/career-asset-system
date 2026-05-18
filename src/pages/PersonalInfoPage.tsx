@@ -1,17 +1,14 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import type { ChangeEvent, FormEvent } from 'react'
 import { LEGACY_STORAGE_KEYS, STORAGE_KEYS } from '../constants/storageKeys'
-import { getStorageData, setStorageData } from '../utils/storage'
+import {
+  EMPTY_PERSONAL_INFO,
+  normalizePersonalInfoFromStorage,
+  type StoredPersonalInfo,
+} from '../utils/personalInfoStorage'
+import { setStorageData } from '../utils/storage'
 
-type PersonalInfoForm = {
-  name: string
-  avatarBase64: string
-  phone: string
-  email: string
-  intro: string
-  dataSkills: string
-  languageSkills: string
-}
+type PersonalInfoForm = StoredPersonalInfo
 
 const DEFAULT_PERSONAL_INFO: PersonalInfoForm = {
   name: '张三',
@@ -19,30 +16,36 @@ const DEFAULT_PERSONAL_INFO: PersonalInfoForm = {
   phone: '13800000000',
   email: 'zhangsan@example.com',
   intro: '关注数据驱动增长与业务落地的产品/数据从业者。',
-  dataSkills: 'SQL,Python,Tableau',
+  toolSkills: 'Figma,Notion',
   languageSkills: '中文,English',
+  professionalCerts: '',
+}
+
+function loadInitialPersonalForm(): PersonalInfoForm {
+  const primary = window.localStorage.getItem(STORAGE_KEYS.personalInfo)
+  if (!primary) {
+    const legacyRaw = window.localStorage.getItem(LEGACY_STORAGE_KEYS.personalInfo)
+    if (legacyRaw) {
+      try {
+        const n = normalizePersonalInfoFromStorage(JSON.parse(legacyRaw) as Record<string, unknown>)
+        setStorageData(STORAGE_KEYS.personalInfo, n)
+        return n
+      } catch {
+        return { ...EMPTY_PERSONAL_INFO }
+      }
+    }
+    return DEFAULT_PERSONAL_INFO
+  }
+  try {
+    return normalizePersonalInfoFromStorage(JSON.parse(primary) as Record<string, unknown>)
+  } catch {
+    return { ...EMPTY_PERSONAL_INFO }
+  }
 }
 
 export function PersonalInfoPage() {
-  const [form, setForm] = useState<PersonalInfoForm>(DEFAULT_PERSONAL_INFO)
+  const [form, setForm] = useState<PersonalInfoForm>(loadInitialPersonalForm)
   const [saveMessage, setSaveMessage] = useState('')
-
-  useEffect(() => {
-    const parsed = getStorageData<Partial<PersonalInfoForm>>(
-      STORAGE_KEYS.personalInfo,
-      DEFAULT_PERSONAL_INFO,
-      [LEGACY_STORAGE_KEYS.personalInfo],
-    )
-    setForm({
-      name: parsed.name ?? '',
-      avatarBase64: parsed.avatarBase64 ?? '',
-      phone: parsed.phone ?? '',
-      email: parsed.email ?? '',
-      intro: parsed.intro ?? '',
-      dataSkills: parsed.dataSkills ?? '',
-      languageSkills: parsed.languageSkills ?? '',
-    })
-  }, [])
 
   const updateField = (field: keyof PersonalInfoForm, value: string) => {
     setForm((prev) => ({
@@ -69,6 +72,19 @@ export function PersonalInfoPage() {
     event.preventDefault()
     setStorageData(STORAGE_KEYS.personalInfo, form)
     setSaveMessage('保存成功')
+  }
+
+  const handleReset = () => {
+    if (
+      !window.confirm(
+        '确定要清空当前个人信息吗？此操作不可撤销，且仅影响个人信息，不会影响工作经历等其它数据。',
+      )
+    ) {
+      return
+    }
+    setForm({ ...EMPTY_PERSONAL_INFO })
+    setStorageData(STORAGE_KEYS.personalInfo, { ...EMPTY_PERSONAL_INFO })
+    setSaveMessage('已重置并保存')
   }
 
   return (
@@ -140,12 +156,12 @@ export function PersonalInfoPage() {
       </label>
 
       <label className="block space-y-1">
-        <span className="text-sm text-slate-700">数据分析能力（逗号分隔）</span>
+        <span className="text-sm text-slate-700">工具技能（逗号分隔）</span>
         <input
           className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm outline-none focus:border-slate-500"
-          value={form.dataSkills}
-          onChange={(event) => updateField('dataSkills', event.target.value)}
-          placeholder="例如：SQL,Python,Tableau"
+          value={form.toolSkills}
+          onChange={(event) => updateField('toolSkills', event.target.value)}
+          placeholder="例如：Figma,SQL,Python"
         />
       </label>
 
@@ -159,12 +175,29 @@ export function PersonalInfoPage() {
         />
       </label>
 
-      <div className="flex items-center gap-3 pt-2">
+      <label className="block space-y-1">
+        <span className="text-sm text-slate-700">专业认证（逗号分隔）</span>
+        <input
+          className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm outline-none focus:border-slate-500"
+          value={form.professionalCerts}
+          onChange={(event) => updateField('professionalCerts', event.target.value)}
+          placeholder="例如：PMP,AWS SAA"
+        />
+      </label>
+
+      <div className="flex flex-wrap items-center gap-3 pt-2">
         <button
           type="submit"
           className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800"
         >
           保存（Save）
+        </button>
+        <button
+          type="button"
+          onClick={handleReset}
+          className="rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50"
+        >
+          重置
         </button>
         {saveMessage ? <span className="text-sm text-slate-600">{saveMessage}</span> : null}
       </div>

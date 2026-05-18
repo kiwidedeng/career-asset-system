@@ -18,7 +18,7 @@
 
 ### 数据管理
 
-<img src="./screenshots/data-management.png" width="100%" />
+![数据管理](./screenshots/data-management.png)
 
 ### 原子经历填写
 
@@ -90,37 +90,38 @@
 
 ## 本地启动
 
-安装依赖：
+**普通使用推荐执行 `npm run start:all`**：一条命令同时启动 Vite 前端与 PDF 导出服务（Puppeteer），即可在浏览器里完整使用系统（含 PDF 导出）。
+
+首次克隆后建议按顺序执行：
 
 ```bash
 npm install
+npm --prefix server install
+npm run start:all
 ```
 
-启动前端：
-
-```bash
-npm run dev
-```
-
-网页地址：
+然后在浏览器打开：
 
 ```text
 http://localhost:5173
 ```
 
----
+### 分别启动（可选）
 
-## PDF 导出服务
+以下脚本仍会保留，便于你只跑前端或只调试 PDF 服务：
 
-项目使用 Puppeteer 本地生成 PDF。
+- `npm run dev`：仅启动 Vite 前端。
+- `npm run pdf:server`：仅启动 PDF 导出服务（`server` 目录）。
 
-启动后端服务：
+### PDF 服务与 Chrome 路径
+
+项目使用 Puppeteer 在本地生成 PDF。若本机 Chrome 路径与默认不一致，可在启动 PDF 服务或一键启动时通过环境变量指定，例如：
 
 ```bash
-npm run pdf:server
+CHROME_PATH="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" npm run start:all
 ```
 
-如果 Chrome 路径不同，可以手动指定：
+或仅启动 PDF 服务时：
 
 ```bash
 CHROME_PATH="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" npm run pdf:server

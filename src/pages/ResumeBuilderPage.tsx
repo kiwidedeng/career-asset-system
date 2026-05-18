@@ -1,7 +1,40 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import defaultJdMatchRules from '../config/matchRules.json' with { type: 'json' }
 import { LEGACY_STORAGE_KEYS, STORAGE_KEYS } from '../constants/storageKeys'
+import { AiRequestError, callAI, isAiConfigured } from '../services/aiClient'
+import {
+  AiJdMatchParseError,
+  buildJdMatchPrompt,
+  parseAiJdMatchResponse,
+  type AiJdAtomicRecommendation,
+  type AiJdCoreAchievementRecommendation,
+  type AiJdMatchResult,
+} from '../services/aiJdMatch'
+import { getPersonalResumeSkillLines, normalizePersonalInfoFromStorage } from '../utils/personalInfoStorage'
+import { redactDeep, redactSecretsInString } from '../utils/maskApiKey'
+import {
+  companySectionHasAtomicBullets,
+  sectionHasKeyWorkExperience,
+  sectionHasProjectExperience,
+} from '../utils/resumeKeyWorkVisibility'
+import {
+  coreAchievementLinesToTexts,
+  hasVisibleCoreAchievements,
+  mergeCoreLinesPreserveIds,
+  normalizeCoreAchievementLines,
+  type CoreAchievementLine,
+} from '../utils/resumeDraftCoreLines'
+import {
+  type AtomicPickerModule,
+  atomicAtomMatchesCapabilityModule,
+  atomicAtomMatchesProjectModule,
+  buildAtomicPickerModules,
+  effectiveKeyWorkUsesAbilityBlocks,
+  inferAtomicPickerMode,
+} from '../utils/resumeKeyWorkLayout'
+import { buildProjectExperienceTitle } from '../utils/resumeProjectExperienceTitle'
+import { collectResumePrimaryCapabilitiesFromAtomicSelection } from '../utils/resumeCoreCapabilityAggregate'
 import { getStorageData, setStorageData } from '../utils/storage'
 import './ResumeBuilderPage.css'
 
@@ -11,8 +44,9 @@ type PersonalInfo = {
   phone: string
   email: string
   intro: string
-  dataSkills: string
+  toolSkills: string
   languageSkills: string
+  professionalCerts: string
 }
 type WorkExperience = {
   id: string
@@ -31,11 +65,16 @@ type AtomicExperience = {
   companyId: string
   name: string
   projectName: string
+  /** 可选：简历展示用，旧数据可无 */
+  projectRole?: string
+  projectStartDate?: string
+  projectEndDate?: string
   primaryCapability: string
   secondaryCapabilities: string[]
   statement: string
 }
-type KeyAchievement = { id: string; companyId: string; description: string }
+type KeyAchievement = { id: string; companyId: string; description: string; showInResume?: boolean }
+type CoreResumePick = 'default' | Map<string, boolean>
 type CapabilityConfig = { id: string; name: string; useAsResumeModule: boolean }
 type EducationExperience = {
   id: string
@@ -53,12 +92,15 @@ type CompanySection = {
   companyTitle: string
   timeText: string
   departmentPosition: string
+  /** 简历编辑区可覆盖；与工作经历 roleSummary 分离 */
   roleSummary: string
-  displayType: WorkExperience['displayStructureType']
-  coreAchievements: string[]
+  /** 关键工作布局：能力模块 vs 简单 bullet（由数据与旧 displayStructureType 综合推断） */
+  displayType: '能力结构' | '简单 bullet point'
+  coreAchievements: CoreAchievementLine[]
   abilityBlocks: AbilityBlock[]
-  projectBlocks: { id: string; title: string; bullets: Bullet[] }[]
   bullets: Bullet[]
+  /** title：简历展示名（可编辑）；sourceProjectKey：来自原子经历的分组键，仅用于重建 draft 时匹配保留 title */
+  projectBlocks: { id: string; title: string; sourceProjectKey?: string; bullets: Bullet[] }[]
 }
 type ResumeDraft = { sections: CompanySection[] }
 type MergeableAbilityBlock = AbilityBlock & {
@@ -69,6 +111,82 @@ type SelectedAtomicItem = { abilityName: string; atomicId: string }
 type ViewMode = 'edit' | 'preview'
 const PROJECT_PICK_PREFIX = '__PROJECT__'
 const SIMPLE_PICK_PREFIX = '__SIMPLE__'
+
+function resolveAbilityNameForAtomic(
+  atom: AtomicExperience,
+  work: WorkExperience,
+  orderedCapabilityNames: string[],
+  validCapabilityNames: string[],
+): string {
+  const capsOrdered = orderedCapabilityNames.filter((c) => validCapabilityNames.includes(c))
+  if (work.displayStructureType === '能力结构') {
+    if (capsOrdered.length === 0) {
+      if (validCapabilityNames.includes(atom.primaryCapability)) return atom.primaryCapability
+      const sec = atom.secondaryCapabilities.find((s) => validCapabilityNames.includes(s))
+      return sec ?? atom.primaryCapability
+    }
+    if (validCapabilityNames.includes(atom.primaryCapability) && capsOrdered.includes(atom.primaryCapability)) {
+      return atom.primaryCapability
+    }
+    const matchedSecondary = atom.secondaryCapabilities.find(
+      (s) => validCapabilityNames.includes(s) && capsOrdered.includes(s),
+    )
+    if (matchedSecondary) return matchedSecondary
+    const firstOrdered = capsOrdered[0]
+    if (firstOrdered) return firstOrdered
+    if (validCapabilityNames.includes(atom.primaryCapability)) return atom.primaryCapability
+    const anySecondary = atom.secondaryCapabilities.find((s) => validCapabilityNames.includes(s))
+    if (anySecondary) return anySecondary
+    return atom.primaryCapability
+  }
+  if (work.displayStructureType === '项目结构') {
+    return `${PROJECT_PICK_PREFIX}${work.id}`
+  }
+  return `${SIMPLE_PICK_PREFIX}${work.id}`
+}
+
+function buildSelectionFromAiMatch(
+  result: AiJdMatchResult,
+  atoms: AtomicExperience[],
+  works: WorkExperience[],
+  validCapabilityNames: string[],
+): { items: SelectedAtomicItem[]; caps: string[] } {
+  const recommendedCaps = result.recommendedCapabilities
+    .map((c) => c.name.trim())
+    .filter((n) => validCapabilityNames.includes(n))
+  const seen = new Set<string>()
+  const caps: string[] = []
+  for (const n of recommendedCaps) {
+    if (!seen.has(n)) {
+      seen.add(n)
+      caps.push(n)
+    }
+  }
+
+  const items: SelectedAtomicItem[] = []
+  for (const rec of result.recommendedAtomicExperiences) {
+    const atom = atoms.find((a) => a.id === rec.id)
+    if (!atom) continue
+    const work = works.find((w) => w.id === atom.companyId)
+    if (!work) continue
+    const abilityName = resolveAbilityNameForAtomic(atom, work, caps, validCapabilityNames)
+    if (!items.some((i) => i.atomicId === atom.id)) {
+      items.push({ atomicId: atom.id, abilityName })
+    }
+  }
+
+  const fromItems = new Set(
+    items
+      .map((i) => i.abilityName)
+      .filter((n) => !n.startsWith(PROJECT_PICK_PREFIX) && !n.startsWith(SIMPLE_PICK_PREFIX)),
+  )
+  const mergedCaps = [...caps]
+  for (const c of fromItems) {
+    if (validCapabilityNames.includes(c) && !mergedCaps.includes(c)) mergedCaps.push(c)
+  }
+
+  return { items, caps: mergedCaps }
+}
 
 const getJdKeywordMap = (): Record<string, string[]> => {
   const base: Record<string, string[]> = { ...defaultJdMatchRules }
@@ -113,6 +231,21 @@ const collectPdfDraftIssues = (draft: ResumeDraft | null) => {
     }
     if (!section.workId) issues.push(`section[${index}] missing workId`)
     if (!section.displayType) issues.push(`section[${index}] missing displayType`)
+    if (!Array.isArray(section.coreAchievements)) {
+      issues.push(`section[${index}].coreAchievements is not an array`)
+    } else {
+      section.coreAchievements.forEach((line: unknown, li: number) => {
+        if (typeof line === 'string') return
+        if (!line || typeof line !== 'object') {
+          issues.push(`section[${index}].coreAchievements[${li}] invalid entry`)
+          return
+        }
+        const o = line as Record<string, unknown>
+        if (typeof o.id !== 'string' || !o.id.trim()) {
+          issues.push(`section[${index}].coreAchievements[${li}] missing id`)
+        }
+      })
+    }
     if (!Array.isArray(section.abilityBlocks)) issues.push(`section[${index}].abilityBlocks is not an array`)
     if (!Array.isArray(section.projectBlocks)) issues.push(`section[${index}].projectBlocks is not an array`)
     if (!Array.isArray(section.bullets)) issues.push(`section[${index}].bullets is not an array`)
@@ -140,31 +273,24 @@ const logPdfExportDiagnostics = (tag: string, payload: PdfDiagContext, error?: u
 
   console.group(`[pdf-export][diagnostic] ${tag}`)
   if (error instanceof Error) {
-    console.error('error:', error)
-    console.error('error.message:', error.message)
-    console.error('error.stack:', error.stack)
+    console.error('error.name:', error.name)
+    console.error('error.message:', redactSecretsInString(error.message))
+    if (error.stack) console.error('error.stack:', redactSecretsInString(error.stack))
   } else if (error) {
-    console.error('error:', error)
-    console.error('error.message:', String((error as { message?: unknown })?.message ?? error))
+    console.error('error.message:', redactSecretsInString(String((error as { message?: unknown })?.message ?? error)))
   }
-  console.error('draft:', payload.draft)
-  console.error('draft.sections:', payload.draft?.sections)
-  console.error('selectedAtomicItems:', payload.selectedAtomicItems)
-  console.error('personalInfo:', payload.personalInfo)
-  console.error('workExperiences:', payload.workExperiences)
-  console.error('educationExperiences:', payload.educationExperiences)
-  console.error('resumePdfData:', payload.resumePdfData ?? null)
+  console.error('draft:', redactDeep(payload.draft))
+  console.error('draft.sections:', redactDeep(payload.draft?.sections))
+  console.error('selectedAtomicItems:', redactDeep(payload.selectedAtomicItems))
+  console.error('personalInfo:', redactDeep(payload.personalInfo))
+  console.error('workExperiences:', redactDeep(payload.workExperiences))
+  console.error('educationExperiences:', redactDeep(payload.educationExperiences))
+  console.error('resumePdfData:', redactDeep(payload.resumePdfData ?? null))
   console.error('draft structure issues:', issues)
   console.error('section workId mismatches:', sectionWorkMismatches)
   console.error('work missing start/end dates:', workMissingDates)
   console.groupEnd()
 }
-
-const parseTags = (raw: string) =>
-  raw
-    .split(/[，,]/)
-    .map((item) => item.trim())
-    .filter(Boolean)
 
 const reorder = <T,>(list: T[], from: number, to: number) => {
   const next = [...list]
@@ -190,12 +316,13 @@ const getWorkSortTimestamp = (work: WorkExperience) => {
 
 function ResumePreview({
   personal,
-  selectedCapabilities,
+  resumeCoreCapabilityTags,
   draft,
   educations,
 }: {
   personal: PersonalInfo
-  selectedCapabilities: string[]
+  /** 来自当前选中原子经历的能力主标签（已去重、已过滤空/「-」） */
+  resumeCoreCapabilityTags: string[]
   draft: ResumeDraft
   educations: EducationExperience[]
 }) {
@@ -206,9 +333,8 @@ function ResumePreview({
     (typeof personalAny.photo === 'string' && personalAny.photo) ||
     ''
 
-  const core = selectedCapabilities.join(' ｜ ') || '-'
-  const data = parseTags(personal.dataSkills).join(' ｜ ') || '-'
-  const lang = parseTags(personal.languageSkills).join(' ｜ ') || '-'
+  const extraSkillLines = getPersonalResumeSkillLines(personal)
+  const showCapabilitySection = resumeCoreCapabilityTags.length > 0 || extraSkillLines.length > 0
   const sortedEducations = [...educations].sort((a, b) =>
     `${b.startTime}-${b.endTime}`.localeCompare(`${a.startTime}-${a.endTime}`),
   )
@@ -227,13 +353,20 @@ function ResumePreview({
         {personal.intro ? <div className="resume-intro">{personal.intro}</div> : null}
       </header>
 
-      <section className="resume-section">
-        <div className="resume-section-title">能力标签</div>
-        <div className="resume-divider" />
-        <div>核心能力：{core}</div>
-        <div>数据分析能力：{data}</div>
-        <div>语言能力：{lang}</div>
-      </section>
+      {showCapabilitySection ? (
+        <section className="resume-section">
+          <div className="resume-section-title">能力标签</div>
+          <div className="resume-divider" />
+          {resumeCoreCapabilityTags.length > 0 ? (
+            <div>核心能力：{resumeCoreCapabilityTags.join(' ｜ ')}</div>
+          ) : null}
+          {extraSkillLines.map((row) => (
+            <div key={row.label}>
+              {row.label}：{row.value}
+            </div>
+          ))}
+        </section>
+      ) : null}
 
       <section className="resume-section">
         <div className="resume-section-title">工作经历</div>
@@ -245,58 +378,73 @@ function ResumePreview({
               <span>{s.timeText}</span>
             </div>
             <div>{s.departmentPosition}</div>
-            {s.roleSummary ? <div className="job-summary">{s.roleSummary}</div> : null}
+            {s.roleSummary?.trim() ? <div className="job-summary">{s.roleSummary}</div> : null}
 
-            {s.coreAchievements.length > 0 ? (
+            {hasVisibleCoreAchievements(s.coreAchievements) ? (
               <div className="resume-subsection core-achievements-block">
                 <div className="resume-subtitle section-label">核心成果：</div>
                 <ul className="module-list resume-list">
-                  {s.coreAchievements.map((item) => (
-                    <li key={item}>{item}</li>
+                  {coreAchievementLinesToTexts(s.coreAchievements).map((text, i) => (
+                    <li key={`${text}-${i}`}>{text}</li>
                   ))}
                 </ul>
               </div>
             ) : null}
 
-            <div className="resume-subsection">
-              <div className="resume-subtitle section-label">关键工作：</div>
+            {companySectionHasAtomicBullets(s) ? (
+              <div className="resume-subsection">
+                {sectionHasKeyWorkExperience(s) ? (
+                  <>
+                    <div className="resume-subtitle section-label">关键工作：</div>
+                    {s.displayType === '能力结构'
+                      ? s.abilityBlocks.map((b) => (
+                          <div key={b.id} className="resume-group ability-block">
+                            <div className="resume-group-title module-title ability-title">{b.title}</div>
+                            <ul className="module-list resume-list">
+                              {b.bullets.map((bl) => (
+                                <li key={bl.id}>{bl.text}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        ))
+                      : null}
+                    {s.displayType !== '能力结构' ? (
+                      <div className="resume-group">
+                        <ul className="module-list resume-list">
+                          {s.bullets.map((bl) => (
+                            <li key={bl.id}>{bl.text}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    ) : null}
+                  </>
+                ) : null}
 
-              {s.displayType === '能力结构'
-                ? s.abilityBlocks.map((b) => (
-                    <div key={b.id} className="resume-group ability-block">
-                      <div className="resume-group-title module-title ability-title">{b.title}</div>
-                      <ul className="module-list resume-list">
-                        {b.bullets.map((bl) => (
-                          <li key={bl.id}>{bl.text}</li>
-                        ))}
-                      </ul>
+                {sectionHasProjectExperience(s) ? (
+                  <>
+                    <div
+                      className={
+                        sectionHasKeyWorkExperience(s)
+                          ? 'resume-subtitle section-label mt-3'
+                          : 'resume-subtitle section-label'
+                      }
+                    >
+                      项目经历：
                     </div>
-                  ))
-                : null}
-
-              {s.displayType === '项目结构'
-                ? s.projectBlocks.map((p) => (
-                    <div key={p.id} className="resume-group project-block">
-                      <div className="resume-group-title module-title project-title">{p.title}</div>
-                      <ul className="module-list resume-list">
-                        {p.bullets.map((bl) => (
-                          <li key={bl.id}>{bl.text}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  ))
-                : null}
-
-              {s.displayType === '简单 bullet point' ? (
-                <div className="resume-group">
-                  <ul className="module-list resume-list">
-                    {s.bullets.map((bl) => (
-                      <li key={bl.id}>{bl.text}</li>
+                    {s.projectBlocks.map((p) => (
+                      <div key={p.id} className="resume-group project-block">
+                        <div className="resume-group-title module-title project-title">{p.title}</div>
+                        <ul className="module-list resume-list">
+                          {p.bullets.map((bl) => (
+                            <li key={bl.id}>{bl.text}</li>
+                          ))}
+                        </ul>
+                      </div>
                     ))}
-                  </ul>
-                </div>
-              ) : null}
-            </div>
+                  </>
+                ) : null}
+              </div>
+            ) : null}
           </article>
         ))}
       </section>
@@ -321,15 +469,14 @@ function ResumePreview({
 export function ResumeBuilderPage() {
   const navigate = useNavigate()
   const previewRef = useRef<HTMLDivElement | null>(null)
-  const personal = useMemo(
-    () =>
-      getStorageData<PersonalInfo>(
-        STORAGE_KEYS.personalInfo,
-        { name: '', avatarBase64: '', phone: '', email: '', intro: '', dataSkills: '', languageSkills: '' },
-        [LEGACY_STORAGE_KEYS.personalInfo],
-      ),
-    [],
-  )
+  const personal = useMemo(() => {
+    const raw = getStorageData<Record<string, unknown>>(
+      STORAGE_KEYS.personalInfo,
+      {},
+      [LEGACY_STORAGE_KEYS.personalInfo],
+    )
+    return normalizePersonalInfoFromStorage(raw) as PersonalInfo
+  }, [])
   const works = useMemo(
     () =>
       getStorageData<WorkExperience[]>(STORAGE_KEYS.workExperiences, [], [LEGACY_STORAGE_KEYS.workExperiences]).filter(
@@ -344,7 +491,9 @@ export function ResumeBuilderPage() {
   )
   const achievements = useMemo(
     () =>
-      getStorageData<KeyAchievement[]>(STORAGE_KEYS.coreAchievements, [], [LEGACY_STORAGE_KEYS.coreAchievements]),
+      getStorageData<KeyAchievement[]>(STORAGE_KEYS.coreAchievements, [], [LEGACY_STORAGE_KEYS.coreAchievements]).map(
+        (k) => ({ ...k, showInResume: k.showInResume !== false }),
+      ),
     [],
   )
   const capabilities = useMemo(
@@ -366,6 +515,7 @@ export function ResumeBuilderPage() {
   const [dragCap, setDragCap] = useState<string | null>(null)
   const [dragAtomic, setDragAtomic] = useState<string | null>(null)
   const [dragProject, setDragProject] = useState<string | null>(null)
+  const [dragCore, setDragCore] = useState<string | null>(null)
   const [dragSection, setDragSection] = useState<string | null>(null)
   const [draft, setDraft] = useState<ResumeDraft | null>(null)
   const [viewMode, setViewMode] = useState<ViewMode>('edit')
@@ -373,6 +523,44 @@ export function ResumeBuilderPage() {
   const [expandedByCompany, setExpandedByCompany] = useState<Record<string, boolean>>({})
   const [activeModuleByCompany, setActiveModuleByCompany] = useState<Record<string, string>>({})
   const [parseFeedback, setParseFeedback] = useState('')
+  /** 规则匹配成功后的轻量提示（与 AI 成功提示互斥展示） */
+  const [ruleMatchApplyHint, setRuleMatchApplyHint] = useState('')
+  const [aiMatchResult, setAiMatchResult] = useState<AiJdMatchResult | null>(null)
+  const [aiMatchModalOpen, setAiMatchModalOpen] = useState(false)
+  const [aiMatchLoading, setAiMatchLoading] = useState(false)
+  const [aiMatchError, setAiMatchError] = useState('')
+  const [aiMatchApplyHint, setAiMatchApplyHint] = useState('')
+  /** AI 推荐确认面板：按列表下标勾选，避免 render 时用 AI 结果覆盖用户选择 */
+  const [aiPanelCapChecked, setAiPanelCapChecked] = useState<Record<string, boolean>>({})
+  const [aiPanelCoreChecked, setAiPanelCoreChecked] = useState<Record<string, boolean>>({})
+  const [aiPanelAtomChecked, setAiPanelAtomChecked] = useState<Record<string, boolean>>({})
+  /** 最近一次 AI 确认后，对「本次出现在 AI 推荐列表中的核心成果 id」的勾选结果；不影响数据页 showInResume */
+  const [resumeCoreAchievementPick, setResumeCoreAchievementPick] = useState<CoreResumePick>('default')
+  const [aiMatchHelpOpen, setAiMatchHelpOpen] = useState(false)
+  const [aiMatchBubbleShiftX, setAiMatchBubbleShiftX] = useState(0)
+  const aiMatchAnchorRef = useRef<HTMLDivElement | null>(null)
+  const aiMatchBubbleRef = useRef<HTMLDivElement | null>(null)
+  const aiMatchHelpCloseTimerRef = useRef<number | null>(null)
+
+  const clearAiMatchHelpCloseTimer = () => {
+    if (aiMatchHelpCloseTimerRef.current != null) {
+      window.clearTimeout(aiMatchHelpCloseTimerRef.current)
+      aiMatchHelpCloseTimerRef.current = null
+    }
+  }
+
+  const scheduleAiMatchHelpClose = () => {
+    clearAiMatchHelpCloseTimer()
+    aiMatchHelpCloseTimerRef.current = window.setTimeout(() => {
+      aiMatchHelpCloseTimerRef.current = null
+      setAiMatchHelpOpen(false)
+    }, 180)
+  }
+
+  const openAiMatchHelp = () => {
+    clearAiMatchHelpCloseTimer()
+    setAiMatchHelpOpen(true)
+  }
   const [pdfLoading, setPdfLoading] = useState(false)
   const [pdfExportError, setPdfExportError] = useState('')
   const [sectionOrder, setSectionOrder] = useState<string[]>(() =>
@@ -383,7 +571,11 @@ export function ResumeBuilderPage() {
     [selectedAtomicItems],
   )
 
-  
+  const resumeHeaderCapabilityTags = useMemo(
+    () => collectResumePrimaryCapabilitiesFromAtomicSelection(selectedAtomicItems, atoms),
+    [selectedAtomicItems, atoms],
+  )
+
   const atomicsByCompany = useMemo(() => {
     const grouped = atoms.reduce<Record<string, AtomicExperience[]>>((acc, atom) => {
       if (!acc[atom.companyId]) acc[atom.companyId] = []
@@ -399,27 +591,131 @@ export function ResumeBuilderPage() {
         .map((work) => {
           const items = atomicsByCompany[work.id] ?? []
           if (items.length === 0) return null
-          if (work.displayStructureType === '能力结构') {
-            const abilityModules = Array.from(
-              new Set(
-                items.flatMap((a) => [a.primaryCapability, ...a.secondaryCapabilities]).filter(Boolean),
-              ),
-            )
-            return { work, items, modules: abilityModules } as const
+          const isSimplePicker = work.displayStructureType === '简单 bullet point'
+          const modules: AtomicPickerModule[] = isSimplePicker ? [] : buildAtomicPickerModules(items)
+          return {
+            work,
+            items,
+            modules,
+            pickerMode: isSimplePicker ? ('simple' as const) : ('mixed' as const),
           }
-          if (work.displayStructureType === '项目结构') {
-            const projectModules = Array.from(new Set(items.map((a) => a.projectName.trim() || '未命名项目')))
-            return { work, items, modules: projectModules } as const
-          }
-          return { work, items, modules: [] as string[] } as const
         })
         .filter((x): x is NonNullable<typeof x> => Boolean(x)),
     [atomicsByCompany, works],
   )
 
+  type AiMatchCompanyBlock = {
+    workId: string
+    companyName: string
+    coreRows: { rec: AiJdCoreAchievementRecommendation; index: number; description: string }[]
+    atomRows: { rec: AiJdAtomicRecommendation; index: number }[]
+  }
+
+  const aiMatchModalByCompany = useMemo(() => {
+    if (!aiMatchResult) return [] as AiMatchCompanyBlock[]
+    const merged = new Map<string, AiMatchCompanyBlock>()
+
+    const ensure = (workId: string, companyName: string) => {
+      if (!merged.has(workId)) merged.set(workId, { workId, companyName, coreRows: [], atomRows: [] })
+      return merged.get(workId)!
+    }
+
+    aiMatchResult.recommendedCoreAchievements.forEach((rec, index) => {
+      const ach = achievements.find((a) => a.id === rec.id)
+      const work = ach ? works.find((w) => w.id === ach.companyId) : undefined
+      const workId = work?.id ?? (ach?.companyId ? `orphan-${ach.companyId}` : `orphan-${rec.id}`)
+      const companyName = work?.companyName ?? '（未知公司）'
+      const description = ach?.description ?? '（本地无此 id，确认时将忽略）'
+      ensure(workId, companyName).coreRows.push({ rec, index, description })
+    })
+
+    aiMatchResult.recommendedAtomicExperiences.forEach((rec, index) => {
+      const atom = atoms.find((a) => a.id === rec.id)
+      const work = atom ? works.find((w) => w.id === atom.companyId) : undefined
+      const workId = work?.id ?? (atom?.companyId ? `orphan-${atom.companyId}` : `orphan-${rec.id}`)
+      const companyName = work?.companyName ?? '（未知公司）'
+      ensure(workId, companyName).atomRows.push({ rec, index })
+    })
+
+    const orderedWorkIds = [...works]
+      .sort((a, b) => getWorkSortTimestamp(b) - getWorkSortTimestamp(a))
+      .map((w) => w.id)
+    const out: AiMatchCompanyBlock[] = []
+    const seen = new Set<string>()
+    for (const id of orderedWorkIds) {
+      const g = merged.get(id)
+      if (g && (g.coreRows.length > 0 || g.atomRows.length > 0)) {
+        out.push(g)
+        seen.add(id)
+      }
+    }
+    for (const g of merged.values()) {
+      if (!seen.has(g.workId) && (g.coreRows.length > 0 || g.atomRows.length > 0)) out.push(g)
+    }
+    return out
+  }, [achievements, aiMatchResult, atoms, works])
+
+  useEffect(() => {
+    if (!aiMatchModalOpen || !aiMatchResult) return
+    const nextCaps: Record<string, boolean> = {}
+    aiMatchResult.recommendedCapabilities.forEach((_, i) => {
+      nextCaps[`c-${i}`] = true
+    })
+    const nextAtoms: Record<string, boolean> = {}
+    aiMatchResult.recommendedAtomicExperiences.forEach((_, i) => {
+      nextAtoms[`a-${i}`] = true
+    })
+    const nextCores: Record<string, boolean> = {}
+    aiMatchResult.recommendedCoreAchievements.forEach((_, i) => {
+      nextCores[`k-${i}`] = true
+    })
+    setAiPanelCapChecked(nextCaps)
+    setAiPanelCoreChecked(nextCores)
+    setAiPanelAtomChecked(nextAtoms)
+  }, [aiMatchModalOpen, aiMatchResult])
+
   useEffect(() => {
     setStorageData(STORAGE_KEYS.resumeSectionOrder, sectionOrder)
   }, [sectionOrder])
+
+  const AI_MATCH_BUBBLE_W = 300
+
+  const updateAiMatchBubbleShift = useCallback(() => {
+    if (!aiMatchHelpOpen) return
+    const anchor = aiMatchAnchorRef.current
+    const bubble = aiMatchBubbleRef.current
+    if (!anchor || !bubble) return
+    const ar = anchor.getBoundingClientRect()
+    const bw = bubble.offsetWidth || AI_MATCH_BUBBLE_W
+    const gap = 12
+    const margin = 10
+    const rightEdge = ar.right + gap + bw
+    const overflow = Math.max(0, rightEdge - (window.innerWidth - margin))
+    setAiMatchBubbleShiftX(overflow)
+  }, [aiMatchHelpOpen])
+
+  useLayoutEffect(() => {
+    if (!aiMatchHelpOpen) {
+      setAiMatchBubbleShiftX(0)
+      return
+    }
+    updateAiMatchBubbleShift()
+    const id = window.requestAnimationFrame(() => updateAiMatchBubbleShift())
+    return () => window.cancelAnimationFrame(id)
+  }, [aiMatchHelpOpen, updateAiMatchBubbleShift])
+
+  useEffect(() => {
+    if (!aiMatchHelpOpen) return
+    const onResizeOrScroll = () => updateAiMatchBubbleShift()
+    window.addEventListener('resize', onResizeOrScroll)
+    window.addEventListener('scroll', onResizeOrScroll, true)
+    return () => {
+      window.removeEventListener('resize', onResizeOrScroll)
+      window.removeEventListener('scroll', onResizeOrScroll, true)
+    }
+  }, [aiMatchHelpOpen, updateAiMatchBubbleShift])
+
+  useEffect(() => () => clearAiMatchHelpCloseTimer(), [])
 
   const toggleAtomic = (abilityName: string, atomicId: string) => {
     setSelectedAtomicItems((prev) => {
@@ -497,7 +793,14 @@ export function ResumeBuilderPage() {
     })
   }
 
-  const buildDraft = (selectedItems: SelectedAtomicItem[], caps: string[], sectionOrderOverride?: string[]): ResumeDraft => {
+  const buildDraft = (
+    selectedItems: SelectedAtomicItem[],
+    caps: string[],
+    sectionOrderOverride?: string[],
+    corePickArg?: CoreResumePick,
+  ): ResumeDraft => {
+    const effectivePick: CoreResumePick = corePickArg === undefined ? resumeCoreAchievementPick : corePickArg
+    const aiPickedIds = effectivePick instanceof Map ? new Set(effectivePick.keys()) : null
     const selectedByAtomicId = new Map(selectedItems.map((item) => [item.atomicId, item.abilityName]))
     const order = new Map(selectedItems.map((item, i) => [item.atomicId, i]))
     const defaultSortedWorks = [...works].sort((a, b) => getWorkSortTimestamp(b) - getWorkSortTimestamp(a))
@@ -518,34 +821,90 @@ export function ResumeBuilderPage() {
         .sort((a, b) => (order.get(a.id) ?? 99999) - (order.get(b.id) ?? 99999))
       const makeBullet = (a: AtomicExperience): Bullet => ({ id: crypto.randomUUID(), atomicId: a.id, text: a.statement })
 
-      const abilityBlocks: MergeableAbilityBlock[] = caps
-        .map((cap) => ({
-          id: crypto.randomUUID(),
-          title: cap,
-          sourceCapabilities: [cap],
-          bullets: companyAtoms.filter((a) => selectedByAtomicId.get(a.id) === cap).map(makeBullet),
-        }))
-        .filter((g) => g.bullets.length > 0)
+      const projectAtoms = companyAtoms.filter((a) => Boolean(a.projectName?.trim()))
+      const nonProjectAtoms = companyAtoms.filter((a) => !a.projectName?.trim())
 
-      const projectMap = new Map<string, Bullet[]>()
-      companyAtoms.forEach((a) => {
-        const key = a.projectName.trim() || '未命名项目'
+      const prevSec = draft?.sections.find((sec) => sec.workId === w.id)
+
+      const usesAbilityBlocks = effectiveKeyWorkUsesAbilityBlocks(
+        w.displayStructureType,
+        projectAtoms.length,
+        nonProjectAtoms,
+      )
+
+      const abilityBlocks: MergeableAbilityBlock[] = usesAbilityBlocks
+        ? caps
+            .map((cap) => ({
+              id: crypto.randomUUID(),
+              title: cap,
+              sourceCapabilities: [cap],
+              bullets: nonProjectAtoms.filter((a) => selectedByAtomicId.get(a.id) === cap).map(makeBullet),
+            }))
+            .filter((g) => g.bullets.length > 0)
+        : []
+
+      const projectMap = new Map<string, AtomicExperience[]>()
+      projectAtoms.forEach((a) => {
+        const key = a.projectName.trim()
         const arr = projectMap.get(key) ?? []
-        arr.push(makeBullet(a))
+        arr.push(a)
         projectMap.set(key, arr)
       })
+
+      const projectTitleByBulletSig = new Map<string, string>()
+      if (prevSec?.projectBlocks?.length) {
+        for (const pb of prevSec.projectBlocks) {
+          const sig = [...pb.bullets].map((b) => b.atomicId).sort().join('\0')
+          if (pb.title.trim()) projectTitleByBulletSig.set(sig, pb.title)
+        }
+      }
+
+      const projectBlocks = [...projectMap.entries()].map(([sourceKey, group]) => {
+        const bullets = group.map(makeBullet)
+        const sig = [...bullets].map((b) => b.atomicId).sort().join('\0')
+        const preserved = projectTitleByBulletSig.get(sig)
+        const autoTitle = buildProjectExperienceTitle(group)
+        const title =
+          preserved !== undefined && preserved.trim() !== '' ? preserved.trim() : autoTitle
+        return {
+          id: crypto.randomUUID(),
+          title,
+          sourceProjectKey: sourceKey,
+          bullets,
+        }
+      })
+
+      const bullets: Bullet[] = usesAbilityBlocks ? [] : nonProjectAtoms.map(makeBullet)
+
+      const displayType: '能力结构' | '简单 bullet point' = usesAbilityBlocks ? '能力结构' : '简单 bullet point'
+
+      const coreAchievementTexts = achievements
+        .filter((k) => k.companyId === w.id)
+        .filter((k) => {
+          if (effectivePick === 'default') return k.showInResume !== false
+          const listed = aiPickedIds?.has(k.id) ?? false
+          if (listed) return effectivePick.get(k.id) === true
+          return k.showInResume !== false
+        })
+        .map((k) => k.description)
+
+      const prevCoreLines = normalizeCoreAchievementLines(prevSec?.coreAchievements as unknown)
+      const coreAchievements = mergeCoreLinesPreserveIds(
+        prevCoreLines.length ? prevCoreLines : undefined,
+        coreAchievementTexts,
+      )
 
       return {
         workId: w.id,
         companyTitle: w.isInternship ? `${w.companyName}（实习）` : w.companyName,
         timeText: `${w.startTime} - ${w.endTime}`,
         departmentPosition: w.department ? `${w.department}｜${w.position}` : w.position,
-        roleSummary: w.roleSummary,
-        displayType: w.displayStructureType,
-        coreAchievements: achievements.filter((k) => k.companyId === w.id).map((k) => k.description),
+        roleSummary: prevSec ? prevSec.roleSummary : w.roleSummary,
+        displayType,
+        coreAchievements,
         abilityBlocks,
-        projectBlocks: [...projectMap.entries()].map(([title, bullets]) => ({ id: crypto.randomUUID(), title, bullets })),
-        bullets: companyAtoms.map(makeBullet),
+        bullets,
+        projectBlocks,
       } satisfies CompanySection
     })
 
@@ -553,11 +912,15 @@ export function ResumeBuilderPage() {
   }
 
   const generateManually = () => {
+    setResumeCoreAchievementPick('default')
     setSectionOrder([])
     setDraft(buildDraft(selectedAtomicItems, selectedCapabilities, []))
   }
 
   const parseAndGenerate = () => {
+    setAiMatchApplyHint('')
+    setRuleMatchApplyHint('')
+    setParseFeedback('')
     const jdText = jd.trim()
     if (!jdText) {
       setParseFeedback('请先输入岗位 JD，或使用手动选择方式生成简历。')
@@ -576,6 +939,7 @@ export function ResumeBuilderPage() {
       .sort((a, b) => b.score - a.score)
 
     if (capabilityScores.length === 0) {
+      setResumeCoreAchievementPick('default')
       setSelectedCapabilities([])
       setSelectedAtomicItems([])
       setSectionOrder([])
@@ -634,10 +998,12 @@ export function ResumeBuilderPage() {
       ranked.forEach(({ atomic }) => {
         const work = works.find((w) => w.id === atomic.companyId)
         if (!work) return
+        const workItems = atomicsByCompany[work.id] ?? []
+        const pickerMode = inferAtomicPickerMode(work.displayStructureType, workItems)
         const abilityName =
-          work.displayStructureType === '能力结构'
+          pickerMode === 'capability'
             ? cap
-            : work.displayStructureType === '项目结构'
+            : pickerMode === 'project'
               ? `${PROJECT_PICK_PREFIX}${work.id}`
               : `${SIMPLE_PICK_PREFIX}${work.id}`
         if (!recommendedItems.some((item) => item.atomicId === atomic.id)) {
@@ -646,12 +1012,158 @@ export function ResumeBuilderPage() {
       })
     })
 
+    setResumeCoreAchievementPick('default')
     setSelectedCapabilities(pickedCaps)
     setSelectedAtomicItems(recommendedItems)
     setSectionOrder([])
     setDraft(buildDraft(recommendedItems, pickedCaps, []))
     setViewMode('edit')
-    setParseFeedback(`已根据 JD 推荐 ${pickedCaps.length} 个能力模块、${recommendedItems.length} 条原子经历，可继续手动调整。`)
+    setParseFeedback('')
+    setRuleMatchApplyHint('已根据规则匹配生成简历，可继续手动调整。')
+  }
+
+  const handleAiMatchJd = async () => {
+    clearAiMatchHelpCloseTimer()
+    setAiMatchHelpOpen(false)
+    setAiMatchError('')
+    setParseFeedback('')
+    setRuleMatchApplyHint('')
+    setAiMatchApplyHint('')
+    setAiMatchModalOpen(false)
+    setAiMatchResult(null)
+    setResumeCoreAchievementPick('default')
+    const jdText = jd.trim()
+    const roleText = targetRole.trim()
+    if (!jdText && !roleText) {
+      setAiMatchError('请先填写目标岗位或岗位 JD。')
+      return
+    }
+    if (!isAiConfigured()) {
+      setAiMatchError('请先前往「AI 能力 → AI 设置」配置 API Key、Base URL 和 Model 后再使用 AI 匹配。')
+      return
+    }
+    if (atoms.length === 0) {
+      setAiMatchError('当前还没有原子经历，请先在「数据管理 → 原子经历」中录入或导入原子经历。')
+      return
+    }
+    if (capabilities.length === 0) {
+      setAiMatchError('当前还没有能力标签，请先在「数据管理 → 标签配置」中配置能力标签。')
+      return
+    }
+
+    const workById = new Map(works.map((w) => [w.id, w]))
+    const prompt = buildJdMatchPrompt({
+      targetRole: roleText,
+      jdText,
+      capabilities,
+      atomicExperiences: atoms.map((a) => ({
+        id: a.id,
+        companyName: workById.get(a.companyId)?.companyName ?? '',
+        primaryCapability: a.primaryCapability,
+        secondaryCapabilities: a.secondaryCapabilities,
+        projectName: a.projectName,
+        name: a.name,
+        statement: a.statement,
+      })),
+      companies: works.map((w) => ({
+        id: w.id,
+        companyName: w.companyName,
+        position: w.position,
+        department: w.department,
+        timeRange: `${w.startTime} - ${w.endTime}`,
+        roleSummary: w.roleSummary,
+        displayStructureType: w.displayStructureType,
+      })),
+      coreAchievements: achievements.map((k) => {
+        const w = works.find((x) => x.id === k.companyId)
+        return {
+          id: k.id,
+          companyId: k.companyId,
+          companyName: w?.companyName ?? '',
+          description: k.description,
+        }
+      }),
+    })
+
+    setAiMatchLoading(true)
+    try {
+      const raw = await callAI(prompt)
+      const parsed = parseAiJdMatchResponse(raw)
+      setAiMatchResult(parsed)
+      setAiMatchModalOpen(true)
+    } catch (e) {
+      if (e instanceof AiJdMatchParseError) {
+        setAiMatchError(e.message)
+      } else if (e instanceof AiRequestError) {
+        setAiMatchError(e.message)
+      } else {
+        setAiMatchError('AI 请求失败，请检查 API Key、Base URL 和 Model 配置。')
+      }
+    } finally {
+      setAiMatchLoading(false)
+    }
+  }
+
+  const closeAiMatchModal = () => {
+    setAiMatchModalOpen(false)
+    setAiMatchResult(null)
+    setAiMatchError('')
+    setAiPanelCapChecked({})
+    setAiPanelCoreChecked({})
+    setAiPanelAtomChecked({})
+  }
+
+  const confirmAiMatchAndBuildResume = () => {
+    if (!aiMatchResult) return
+    setAiMatchError('')
+    setParseFeedback('')
+    setRuleMatchApplyHint('')
+    setAiMatchApplyHint('')
+    const filteredResult: AiJdMatchResult = {
+      summary: aiMatchResult.summary,
+      recommendedCapabilities: aiMatchResult.recommendedCapabilities.filter(
+        (_, i) => aiPanelCapChecked[`c-${i}`] !== false,
+      ),
+      recommendedCoreAchievements: aiMatchResult.recommendedCoreAchievements.filter(
+        (_, i) => aiPanelCoreChecked[`k-${i}`] !== false,
+      ),
+      recommendedAtomicExperiences: aiMatchResult.recommendedAtomicExperiences.filter(
+        (_, i) => aiPanelAtomChecked[`a-${i}`] !== false,
+      ),
+    }
+    const atomIdSet = new Set(atoms.map((a) => a.id))
+    for (const rec of filteredResult.recommendedAtomicExperiences) {
+      if (!atomIdSet.has(rec.id)) {
+        console.warn('[AI JD匹配] 忽略未找到的原子经历 id:', rec.id)
+      }
+    }
+    const achievementIdSet = new Set(achievements.map((a) => a.id))
+    const corePickMap = new Map<string, boolean>()
+    aiMatchResult.recommendedCoreAchievements.forEach((rec, i) => {
+      if (!achievementIdSet.has(rec.id)) return
+      corePickMap.set(rec.id, aiPanelCoreChecked[`k-${i}`] !== false)
+    })
+    const hasAnyCoreChecked = [...corePickMap.values()].some(Boolean)
+
+    const { items, caps } = buildSelectionFromAiMatch(filteredResult, atoms, works, capabilities)
+    const hasAtomicOrCap = items.length > 0 || caps.length > 0
+    if (!hasAtomicOrCap && !hasAnyCoreChecked) {
+      setAiMatchError('没有可应用的推荐结果，请至少勾选一项能力、核心成果或原子经历，并确认 id 与本地数据一致。')
+      return
+    }
+    const pickToApply: CoreResumePick = corePickMap.size > 0 ? corePickMap : 'default'
+    setResumeCoreAchievementPick(pickToApply)
+    setSelectedCapabilities(caps)
+    setSelectedAtomicItems(items)
+    setSectionOrder([])
+    setDraft(buildDraft(items, caps, [], pickToApply))
+    setViewMode('edit')
+    setAiMatchModalOpen(false)
+    setAiMatchResult(null)
+    setAiPanelCapChecked({})
+    setAiPanelCoreChecked({})
+    setAiPanelAtomChecked({})
+    setAiMatchApplyHint('已根据 AI 推荐生成简历，可继续手动调整。')
   }
 
   const updateSection = (workId: string, updater: (s: CompanySection) => CompanySection) =>
@@ -756,7 +1268,13 @@ export function ResumeBuilderPage() {
   const resumePdfData = useMemo(() => {
     try {
       if (!draft || !Array.isArray(draft.sections) || draft.sections.length === 0) return null
-      return { personal, selectedCapabilities, draft, educations }
+      return {
+        personal,
+        /** 与预览一致：由当前选中原子经历汇总能力主标签；buildDraft 仍使用 state 中的 selectedCapabilities */
+        selectedCapabilities: resumeHeaderCapabilityTags,
+        draft,
+        educations,
+      }
     } catch (error) {
       logPdfExportDiagnostics(
         'resumePdfData-build-failed',
@@ -772,7 +1290,7 @@ export function ResumeBuilderPage() {
       )
       return null
     }
-  }, [draft, personal, selectedCapabilities, educations, selectedAtomicItems, works])
+  }, [draft, personal, educations, resumeHeaderCapabilityTags])
 
   const handleExportPdf = async () => {
     if (!resumePdfData) {
@@ -876,12 +1394,88 @@ export function ResumeBuilderPage() {
               onChange={(e) => setJd(e.target.value)}
               placeholder="岗位 JD（可选）"
             />
-            <div className="flex flex-wrap gap-2">
-              <button type="button" onClick={parseAndGenerate} className="rounded bg-slate-900 px-3 py-2 text-xs text-white">
-                解析并生成初版简历
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={parseAndGenerate}
+                title="使用当前本地关键词规则，根据岗位和 JD 匹配能力模块与原子经历。"
+                className="rounded bg-slate-900 px-3 py-2 text-xs text-white"
+              >
+                规则匹配
               </button>
+              <div ref={aiMatchAnchorRef} className="relative inline-block align-middle">
+                <button
+                  type="button"
+                  onClick={handleAiMatchJd}
+                  disabled={aiMatchLoading}
+                  className="relative inline-flex min-h-[36px] items-center justify-center rounded border border-slate-800 bg-white px-4 py-2 pl-3 pr-10 text-xs font-medium text-slate-900 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {aiMatchLoading ? (
+                    'AI 匹配中…'
+                  ) : (
+                    <>
+                      <span className="pointer-events-none">AI 匹配</span>
+                      <span
+                        className="pointer-events-auto absolute right-[10px] top-[8px] z-10 inline-flex h-[18px] w-[18px] items-center justify-center rounded-full border border-slate-300 bg-white text-[12px] font-medium leading-none text-slate-600 shadow-sm transition-colors hover:border-slate-400 hover:bg-slate-50 hover:text-slate-700"
+                        aria-label="AI 匹配说明"
+                        onMouseEnter={openAiMatchHelp}
+                        onMouseLeave={scheduleAiMatchHelpClose}
+                      >
+                        ?
+                      </span>
+                    </>
+                  )}
+                </button>
+                {aiMatchHelpOpen ? (
+                  <div
+                    ref={aiMatchBubbleRef}
+                    id="ai-match-help-popover"
+                    role="tooltip"
+                    className="ai-match-help-bubble absolute z-[400] box-border min-w-[300px] max-w-[320px] w-[300px] whitespace-normal break-normal rounded-xl border border-slate-200 bg-white px-[14px] py-[12px] text-left text-[13px] leading-[1.6] text-slate-700 shadow-[0_4px_20px_-4px_rgba(15,23,42,0.12)]"
+                    style={{
+                      left: 'calc(100% + 12px)',
+                      top: '50%',
+                      transform: `translate(calc(-1 * ${aiMatchBubbleShiftX}px), -50%)`,
+                    }}
+                    onMouseEnter={openAiMatchHelp}
+                    onMouseLeave={scheduleAiMatchHelpClose}
+                  >
+                    <p className="m-0">AI 匹配需要先在「AI 设置」中配置 API Key。</p>
+                    <p className="m-0 mt-2 border-t border-slate-100 pt-2">未配置时仍可使用「规则匹配」。</p>
+                    <p className="m-0 mt-2 border-t border-slate-100 pt-2 text-slate-600">
+                      API Key 仅保存在当前浏览器本地。
+                    </p>
+                  </div>
+                ) : null}
+              </div>
             </div>
             {parseFeedback ? <div className="text-xs text-slate-600">{parseFeedback}</div> : null}
+            {ruleMatchApplyHint ? (
+              <div className="rounded border border-emerald-100 bg-emerald-50/90 px-2 py-1.5 text-xs text-emerald-800">
+                {ruleMatchApplyHint}
+              </div>
+            ) : null}
+            {aiMatchError && !aiMatchModalOpen ? (
+              <div className="space-y-2 rounded border border-red-200 bg-red-50/90 p-3 text-xs text-red-800">
+                <p>{aiMatchError}</p>
+                {aiMatchError.includes('AI 能力') ||
+                aiMatchError.includes('AI 设置') ||
+                aiMatchError.includes('API Key') ? (
+                  <button
+                    type="button"
+                    onClick={() => navigate('/ai/settings')}
+                    className="rounded border border-red-300 bg-white px-2 py-1 text-red-900 hover:bg-red-50"
+                  >
+                    前往 AI 设置
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+            {aiMatchApplyHint ? (
+              <div className="rounded border border-emerald-100 bg-emerald-50/90 px-2 py-1.5 text-xs text-emerald-800">
+                {aiMatchApplyHint}
+              </div>
+            ) : null}
           </div>
         </section>
 
@@ -897,26 +1491,46 @@ export function ResumeBuilderPage() {
               </button>
             </div>
             <div className="space-y-3">
-              {companyCards.map(({ work, items, modules }) => {
+              {companyCards.map(({ work, items, modules, pickerMode }) => {
                 const expanded = expandedByCompany[work.id] ?? true
-                const currentModule = activeModuleByCompany[work.id] ?? modules[0] ?? ''
+                const activeKey = activeModuleByCompany[work.id]
+                const currentModule =
+                  modules.find((m) => m.selectionKey === activeKey) ?? modules[0] ?? null
                 const assignmentKey =
-                  work.displayStructureType === '能力结构'
-                    ? currentModule
-                    : work.displayStructureType === '项目结构'
-                      ? `${PROJECT_PICK_PREFIX}${work.id}`
-                      : `${SIMPLE_PICK_PREFIX}${work.id}`
+                  pickerMode === 'simple'
+                    ? `${SIMPLE_PICK_PREFIX}${work.id}`
+                    : currentModule?.kind === 'capability'
+                      ? (currentModule.capabilityName ?? currentModule.selectionKey)
+                      : currentModule?.kind === 'project'
+                        ? `${PROJECT_PICK_PREFIX}${work.id}`
+                        : `${SIMPLE_PICK_PREFIX}${work.id}`
                 const visibleItems =
-                  work.displayStructureType === '能力结构'
-                    ? items.filter((a) => currentModule && (a.primaryCapability === currentModule || a.secondaryCapabilities.includes(currentModule)))
-                    : work.displayStructureType === '项目结构'
-                      ? items.filter((a) => (a.projectName.trim() || '未命名项目') === currentModule)
-                      : items
+                  pickerMode === 'simple'
+                    ? items
+                    : currentModule?.kind === 'capability'
+                      ? items.filter((a) =>
+                          atomicAtomMatchesCapabilityModule(
+                            a,
+                            currentModule.capabilityName ?? currentModule.selectionKey,
+                          ),
+                        )
+                      : currentModule?.kind === 'project'
+                        ? items.filter((a) =>
+                            atomicAtomMatchesProjectModule(a, currentModule.projectName ?? ''),
+                          )
+                        : []
                 const visibleIds = visibleItems.map((a) => a.id)
-                const checkedCount =
-                  work.displayStructureType === '能力结构'
-                    ? visibleIds.filter((id) => selectedAtomicById.get(id) === currentModule).length
-                    : visibleIds.filter((id) => selectedAtomicById.has(id)).length
+                const isAtomCheckedInCurrentModule = (atomicId: string) => {
+                  const assigned = selectedAtomicById.get(atomicId)
+                  if (!assigned) return false
+                  if (pickerMode === 'simple') return true
+                  if (currentModule?.kind === 'capability') {
+                    return assigned === (currentModule.capabilityName ?? currentModule.selectionKey)
+                  }
+                  if (currentModule?.kind === 'project') return true
+                  return false
+                }
+                const checkedCount = visibleIds.filter((id) => isAtomCheckedInCurrentModule(id)).length
                 const allChecked = visibleIds.length > 0 && checkedCount === visibleIds.length
                 const partiallyChecked = checkedCount > 0 && checkedCount < visibleIds.length
 
@@ -935,27 +1549,49 @@ export function ResumeBuilderPage() {
                       </div>
 
                       <div className="rounded border border-slate-100 bg-slate-50 p-2">
-                        {work.displayStructureType === '简单 bullet point' ? (
+                        {pickerMode === 'simple' ? (
                           <div className="text-xs text-slate-600">简单结构，无模块选择</div>
                         ) : (
                           <div className="space-y-1">
-                            <div className="text-xs font-semibold text-slate-700">
-                              {work.displayStructureType === '能力结构' ? '能力模块' : '项目名称'}
-                            </div>
-                            {modules.map((moduleName) => (
-                              <button
-                                key={`${work.id}-${moduleName}`}
-                                type="button"
-                                onClick={() => setActiveModuleByCompany((prev) => ({ ...prev, [work.id]: moduleName }))}
-                                className={`block w-full rounded border px-2 py-1 text-left text-xs ${
-                                  currentModule === moduleName
-                                    ? 'border-slate-900 bg-slate-900 text-white'
-                                    : 'border-slate-300 bg-white text-slate-700'
-                                }`}
-                              >
-                                {moduleName}
-                              </button>
-                            ))}
+                            <div className="text-xs font-semibold text-slate-700">能力模块</div>
+                            {modules.length === 0 ? (
+                              <div className="text-xs text-slate-500">暂无能力模块或项目</div>
+                            ) : (
+                              modules.map((mod) => (
+                                <button
+                                  key={`${work.id}-${mod.selectionKey}`}
+                                  type="button"
+                                  onClick={() =>
+                                    setActiveModuleByCompany((prev) => ({
+                                      ...prev,
+                                      [work.id]: mod.selectionKey,
+                                    }))
+                                  }
+                                  className={`block w-full rounded border px-2 py-1 text-left text-xs ${
+                                    currentModule?.selectionKey === mod.selectionKey
+                                      ? 'border-slate-900 bg-slate-900 text-white'
+                                      : 'border-slate-300 bg-white text-slate-700'
+                                  }`}
+                                >
+                                  {mod.kind === 'project' ? (
+                                    <span className="inline-flex items-center gap-1.5">
+                                      <span
+                                        className={`shrink-0 rounded px-1 py-0.5 text-[10px] font-medium leading-none ${
+                                          currentModule?.selectionKey === mod.selectionKey
+                                            ? 'bg-white/20 text-white'
+                                            : 'bg-slate-200 text-slate-600'
+                                        }`}
+                                      >
+                                        项目
+                                      </span>
+                                      <span className="min-w-0 break-words">{mod.label}</span>
+                                    </span>
+                                  ) : (
+                                    mod.label
+                                  )}
+                                </button>
+                              ))
+                            )}
                           </div>
                         )}
                       </div>
@@ -996,11 +1632,7 @@ export function ResumeBuilderPage() {
                                     <input
                                       type="checkbox"
                                       className="mt-0.5 shrink-0"
-                                      checked={
-                                        work.displayStructureType === '能力结构'
-                                          ? selectedAtomicById.get(a.id) === currentModule
-                                          : selectedAtomicById.has(a.id)
-                                      }
+                                      checked={isAtomCheckedInCurrentModule(a.id)}
                                       onChange={() => toggleAtomic(assignmentKey, a.id)}
                                     />
                                     <span className="min-w-0 flex-1 break-words">{a.statement}</span>
@@ -1053,11 +1685,13 @@ export function ResumeBuilderPage() {
             简历编辑区内部逻辑保持不变，仅调整外层布局位置
           */}
           {!draft ? (
-            <div className="rounded border border-dashed border-slate-300 p-4 text-sm text-slate-500">请先点击“解析并生成初版简历”或“生成简历”。</div>
+            <div className="rounded border border-dashed border-slate-300 p-4 text-sm text-slate-500">
+              请先点击「规则匹配」或「生成简历」。
+            </div>
           ) : viewMode === 'preview' ? (
             <ResumePreview
               personal={personal}
-              selectedCapabilities={selectedCapabilities}
+              resumeCoreCapabilityTags={resumeHeaderCapabilityTags}
               draft={draft}
               educations={educations}
             />
@@ -1081,11 +1715,28 @@ export function ResumeBuilderPage() {
                 </div>
               </header>
 
-              <section className="space-y-1 text-sm">
-                <div><span className="font-semibold">核心能力：</span>{selectedCapabilities.join(' ｜ ') || '-'}</div>
-                <div><span className="font-semibold">数据分析能力：</span>{parseTags(personal.dataSkills).join(' ｜ ') || '-'}</div>
-                <div><span className="font-semibold">语言能力：</span>{parseTags(personal.languageSkills).join(' ｜ ') || '-'}</div>
-              </section>
+              {(() => {
+                const extraSkill = getPersonalResumeSkillLines(personal)
+                const showCapBlock =
+                  resumeHeaderCapabilityTags.length > 0 || extraSkill.length > 0
+                if (!showCapBlock) return null
+                return (
+                  <section className="space-y-1 text-sm">
+                    {resumeHeaderCapabilityTags.length > 0 ? (
+                      <div>
+                        <span className="font-semibold">核心能力：</span>
+                        {resumeHeaderCapabilityTags.join(' ｜ ')}
+                      </div>
+                    ) : null}
+                    {extraSkill.map((row) => (
+                      <div key={row.label}>
+                        <span className="font-semibold">{row.label}：</span>
+                        {row.value}
+                      </div>
+                    ))}
+                  </section>
+                )
+              })()}
 
               {draft.sections.map((s) => (
                 <article
@@ -1102,236 +1753,337 @@ export function ResumeBuilderPage() {
                 >
                   <div className="text-sm font-semibold">{s.companyTitle}｜{s.timeText}</div>
                   <div className="text-sm">{s.departmentPosition}</div>
-                  {s.roleSummary ? <div className="text-sm text-slate-600">{s.roleSummary}</div> : null}
-                  {s.coreAchievements.length > 0 ? (
+                  <div className="space-y-1 rounded border border-slate-100 bg-slate-50/80 p-2">
+                    <div className="text-xs font-semibold text-slate-700">公司经历描述（仅本份简历）</div>
+                    <textarea
+                      rows={2}
+                      className="w-full rounded border border-slate-300 px-2 py-1 text-xs"
+                      value={s.roleSummary}
+                      placeholder="可选；清空后预览与 PDF 中不展示"
+                      onChange={(e) =>
+                        updateSection(s.workId, (origin) => ({ ...origin, roleSummary: e.target.value }))
+                      }
+                    />
+                    {s.roleSummary.trim() ? (
+                      <button
+                        type="button"
+                        className="rounded border border-slate-300 px-2 py-1 text-xs text-slate-700"
+                        onClick={() => updateSection(s.workId, (origin) => ({ ...origin, roleSummary: '' }))}
+                      >
+                        清除描述
+                      </button>
+                    ) : null}
+                  </div>
+                  {hasVisibleCoreAchievements(s.coreAchievements) ? (
                     <div>
                       <div className="text-sm font-semibold">核心成果：</div>
-                      <ul className="list-disc pl-5 text-sm">
-                        {s.coreAchievements.map((a) => <li key={a}>{a}</li>)}
+                      <ul className="list-none space-y-1 pl-0 text-sm">
+                        {s.coreAchievements.map((line) => (
+                          <li
+                            key={line.id}
+                            draggable
+                            onDragStart={() => setDragCore(line.id)}
+                            onDragOver={(e) => e.preventDefault()}
+                            onDrop={() => {
+                              if (!dragCore || dragCore === line.id) return
+                              updateSection(s.workId, (origin) => {
+                                const list = origin.coreAchievements
+                                const from = list.findIndex((x) => x.id === dragCore)
+                                const to = list.findIndex((x) => x.id === line.id)
+                                if (from < 0 || to < 0) return origin
+                                return { ...origin, coreAchievements: reorder(list, from, to) }
+                              })
+                              setDragCore(null)
+                            }}
+                            className="rounded border border-slate-100 bg-white px-1 py-0.5"
+                          >
+                            <div className="flex items-start gap-2">
+                              <textarea
+                                rows={2}
+                                className="w-full rounded border border-slate-300 px-2 py-1 text-xs"
+                                value={line.text}
+                                onChange={(e) =>
+                                  updateSection(s.workId, (origin) => ({
+                                    ...origin,
+                                    coreAchievements: origin.coreAchievements.map((x) =>
+                                      x.id === line.id ? { ...x, text: e.target.value } : x,
+                                    ),
+                                  }))
+                                }
+                              />
+                              <button
+                                type="button"
+                                className="shrink-0 rounded border border-slate-300 px-2 py-1 text-xs"
+                                onClick={() =>
+                                  updateSection(s.workId, (origin) => ({
+                                    ...origin,
+                                    coreAchievements: origin.coreAchievements.filter((x) => x.id !== line.id),
+                                  }))
+                                }
+                              >
+                                删除
+                              </button>
+                            </div>
+                          </li>
+                        ))}
                       </ul>
                     </div>
                   ) : null}
-                  <div className="text-sm font-semibold">关键工作</div>
+                  {companySectionHasAtomicBullets(s) ? (
+                    <>
+                      {sectionHasKeyWorkExperience(s) ? (
+                        <>
+                          <div className="text-sm font-semibold">关键工作</div>
 
-                  {s.displayType === '能力结构' ? (
-                    <div className="space-y-2">
-                      {s.abilityBlocks.length >= 2 ? (
-                        <button
-                          type="button"
-                          className="rounded border border-slate-300 px-2 py-1 text-xs"
-                          disabled={(mergeSelectionBySection[s.workId] ?? []).length !== 2}
-                          onClick={() => {
-                            const selected = mergeSelectionBySection[s.workId] ?? []
-                            if (selected.length !== 2) return
-                            mergeTwoBlocks(s.workId, selected[0], selected[1])
-                          }}
-                        >
-                          合并模块
-                        </button>
-                      ) : null}
-                      {s.abilityBlocks.map((b) => (
-                        <div
-                          key={b.id}
-                          draggable
-                          onDragStart={() => setDragCap(b.id)}
-                          onDragOver={(e) => e.preventDefault()}
-                          onDrop={() => {
-                            if (!dragCap || dragCap === b.id) return
-                            updateSection(s.workId, (origin) => {
-                              const from = origin.abilityBlocks.findIndex((x) => x.id === dragCap)
-                              const to = origin.abilityBlocks.findIndex((x) => x.id === b.id)
-                              if (from < 0 || to < 0) return origin
-                              return { ...origin, abilityBlocks: reorder(origin.abilityBlocks, from, to) }
-                            })
-                            setDragCap(null)
-                          }}
-                          className="rounded border border-slate-200 p-2"
-                        >
-                          <div className="mb-1 flex items-center gap-2">
-                            <input
-                              type="checkbox"
-                              checked={(mergeSelectionBySection[s.workId] ?? []).includes(b.id)}
-                              onChange={() => toggleMergeSelection(s.workId, b.id)}
-                            />
-                            <input
-                              value={b.title}
-                              className="rounded border border-slate-300 px-2 py-1 text-xs"
-                              onChange={(e) =>
-                                updateSection(s.workId, (origin) => ({
-                                  ...origin,
-                                  abilityBlocks: origin.abilityBlocks.map((x) => x.id === b.id ? { ...x, title: e.target.value } : x),
-                                }))
-                              }
-                            />
-                            <button type="button" onClick={() => onDeleteAbilityBlock(s.workId, b)} className="rounded border border-slate-300 px-2 py-1 text-xs">删除模块</button>
-                            {(b as MergeableAbilityBlock).splitPayload ? (
-                              <button
-                                type="button"
-                                onClick={() => splitMergedBlock(s.workId, b.id)}
-                                className="rounded border border-slate-300 px-2 py-1 text-xs"
-                              >
-                                拆分
-                              </button>
-                            ) : null}
-                          </div>
-                          <ul className="list-disc space-y-1 pl-5 text-sm">
-                            {b.bullets.map((bl) => (
-                              <li
-                                key={bl.id}
-                                draggable
-                                onDragStart={() => setDragAtomic(bl.id)}
-                                onDragOver={(e) => e.preventDefault()}
-                                onDrop={() => {
-                                  if (!dragAtomic || dragAtomic === bl.id) return
-                                  updateSection(s.workId, (origin) => ({
-                                    ...origin,
-                                    abilityBlocks: origin.abilityBlocks.map((x) => {
-                                      if (x.id !== b.id) return x
-                                      const from = x.bullets.findIndex((k) => k.id === dragAtomic)
-                                      const to = x.bullets.findIndex((k) => k.id === bl.id)
-                                      if (from < 0 || to < 0) return x
-                                      return { ...x, bullets: reorder(x.bullets, from, to) }
-                                    }),
-                                  }))
-                                  setDragAtomic(null)
-                                }}
-                              >
-                                <div className="flex items-start gap-2">
-                                  <textarea
-                                    rows={2}
-                                    className="w-full rounded border border-slate-300 px-2 py-1 text-xs"
-                                    value={bl.text}
-                                    onChange={(e) =>
-                                      updateSection(s.workId, (origin) => ({
-                                        ...origin,
-                                        abilityBlocks: origin.abilityBlocks.map((x) =>
-                                          x.id === b.id
-                                            ? { ...x, bullets: x.bullets.map((k) => k.id === bl.id ? { ...k, text: e.target.value } : k) }
-                                            : x,
-                                        ),
-                                      }))
-                                    }
-                                  />
-                                  <button
-                                    type="button"
-                                    className="rounded border border-slate-300 px-2 py-1 text-xs"
-                                    onClick={() => removeAtomicFromDraftAndSelection(bl.atomicId)}
-                                  >
-                                    删除
-                                  </button>
+                          {s.displayType === '能力结构' ? (
+                            <div className="space-y-2">
+                              {s.abilityBlocks.length >= 2 ? (
+                                <button
+                                  type="button"
+                                  className="rounded border border-slate-300 px-2 py-1 text-xs"
+                                  disabled={(mergeSelectionBySection[s.workId] ?? []).length !== 2}
+                                  onClick={() => {
+                                    const selected = mergeSelectionBySection[s.workId] ?? []
+                                    if (selected.length !== 2) return
+                                    mergeTwoBlocks(s.workId, selected[0], selected[1])
+                                  }}
+                                >
+                                  合并模块
+                                </button>
+                              ) : null}
+                              {s.abilityBlocks.map((b) => (
+                                <div
+                                  key={b.id}
+                                  draggable
+                                  onDragStart={() => setDragCap(b.id)}
+                                  onDragOver={(e) => e.preventDefault()}
+                                  onDrop={() => {
+                                    if (!dragCap || dragCap === b.id) return
+                                    updateSection(s.workId, (origin) => {
+                                      const from = origin.abilityBlocks.findIndex((x) => x.id === dragCap)
+                                      const to = origin.abilityBlocks.findIndex((x) => x.id === b.id)
+                                      if (from < 0 || to < 0) return origin
+                                      return { ...origin, abilityBlocks: reorder(origin.abilityBlocks, from, to) }
+                                    })
+                                    setDragCap(null)
+                                  }}
+                                  className="rounded border border-slate-200 p-2"
+                                >
+                                  <div className="mb-1 flex items-center gap-2">
+                                    <input
+                                      type="checkbox"
+                                      checked={(mergeSelectionBySection[s.workId] ?? []).includes(b.id)}
+                                      onChange={() => toggleMergeSelection(s.workId, b.id)}
+                                    />
+                                    <input
+                                      value={b.title}
+                                      className="rounded border border-slate-300 px-2 py-1 text-xs"
+                                      onChange={(e) =>
+                                        updateSection(s.workId, (origin) => ({
+                                          ...origin,
+                                          abilityBlocks: origin.abilityBlocks.map((x) => x.id === b.id ? { ...x, title: e.target.value } : x),
+                                        }))
+                                      }
+                                    />
+                                    <button type="button" onClick={() => onDeleteAbilityBlock(s.workId, b)} className="rounded border border-slate-300 px-2 py-1 text-xs">删除模块</button>
+                                    {(b as MergeableAbilityBlock).splitPayload ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => splitMergedBlock(s.workId, b.id)}
+                                        className="rounded border border-slate-300 px-2 py-1 text-xs"
+                                      >
+                                        拆分
+                                      </button>
+                                    ) : null}
+                                  </div>
+                                  <ul className="list-disc space-y-1 pl-5 text-sm">
+                                    {b.bullets.map((bl) => (
+                                      <li
+                                        key={bl.id}
+                                        draggable
+                                        onDragStart={() => setDragAtomic(bl.id)}
+                                        onDragOver={(e) => e.preventDefault()}
+                                        onDrop={() => {
+                                          if (!dragAtomic || dragAtomic === bl.id) return
+                                          updateSection(s.workId, (origin) => ({
+                                            ...origin,
+                                            abilityBlocks: origin.abilityBlocks.map((x) => {
+                                              if (x.id !== b.id) return x
+                                              const from = x.bullets.findIndex((k) => k.id === dragAtomic)
+                                              const to = x.bullets.findIndex((k) => k.id === bl.id)
+                                              if (from < 0 || to < 0) return x
+                                              return { ...x, bullets: reorder(x.bullets, from, to) }
+                                            }),
+                                          }))
+                                          setDragAtomic(null)
+                                        }}
+                                      >
+                                        <div className="flex items-start gap-2">
+                                          <textarea
+                                            rows={2}
+                                            className="w-full rounded border border-slate-300 px-2 py-1 text-xs"
+                                            value={bl.text}
+                                            onChange={(e) =>
+                                              updateSection(s.workId, (origin) => ({
+                                                ...origin,
+                                                abilityBlocks: origin.abilityBlocks.map((x) =>
+                                                  x.id === b.id
+                                                    ? { ...x, bullets: x.bullets.map((k) => k.id === bl.id ? { ...k, text: e.target.value } : k) }
+                                                    : x,
+                                                ),
+                                              }))
+                                            }
+                                          />
+                                          <button
+                                            type="button"
+                                            className="rounded border border-slate-300 px-2 py-1 text-xs"
+                                            onClick={() => removeAtomicFromDraftAndSelection(bl.atomicId)}
+                                          >
+                                            删除
+                                          </button>
+                                        </div>
+                                      </li>
+                                    ))}
+                                  </ul>
                                 </div>
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
-                      ))}
-                    </div>
-                  ) : null}
+                              ))}
+                            </div>
+                          ) : null}
 
-                  {s.displayType === '项目结构' ? (
-                    <div className="space-y-2">
-                      {s.projectBlocks.map((p) => (
-                        <div
-                          key={p.id}
-                          className="rounded border border-slate-200 p-2"
-                          draggable
-                          onDragStart={() => setDragProject(p.id)}
-                          onDragOver={(e) => e.preventDefault()}
-                          onDrop={() => {
-                            if (!dragProject || dragProject === p.id) return
-                            updateSection(s.workId, (origin) => {
-                              const from = origin.projectBlocks.findIndex((x) => x.id === dragProject)
-                              const to = origin.projectBlocks.findIndex((x) => x.id === p.id)
-                              if (from < 0 || to < 0) return origin
-                              return { ...origin, projectBlocks: reorder(origin.projectBlocks, from, to) }
-                            })
-                            setDragProject(null)
-                          }}
-                        >
-                          <div className="mb-1 text-sm font-semibold">{p.title}</div>
-                          <ul className="list-disc space-y-1 pl-5 text-sm">
-                            {p.bullets.map((bl) => (
-                              <li
-                                key={bl.id}
+                          {s.displayType !== '能力结构' ? (
+                            <ul className="list-disc space-y-1 pl-5 text-sm">
+                              {s.bullets.map((bl) => (
+                                <li key={bl.id} draggable onDragStart={() => setDragAtomic(bl.id)} onDragOver={(e) => e.preventDefault()} onDrop={() => {
+                                  if (!dragAtomic || dragAtomic === bl.id) return
+                                  updateSection(s.workId, (origin) => {
+                                    const from = origin.bullets.findIndex((x) => x.id === dragAtomic)
+                                    const to = origin.bullets.findIndex((x) => x.id === bl.id)
+                                    if (from < 0 || to < 0) return origin
+                                    return { ...origin, bullets: reorder(origin.bullets, from, to) }
+                                  })
+                                  setDragAtomic(null)
+                                }}>
+                                  <div className="flex items-start gap-2">
+                                    <textarea
+                                      rows={2}
+                                      className="w-full rounded border border-slate-300 px-2 py-1 text-xs"
+                                      value={bl.text}
+                                      onChange={(e) => updateSection(s.workId, (origin) => ({ ...origin, bullets: origin.bullets.map((x) => x.id === bl.id ? { ...x, text: e.target.value } : x) }))}
+                                    />
+                                    <button
+                                      type="button"
+                                      className="rounded border border-slate-300 px-2 py-1 text-xs"
+                                      onClick={() => removeAtomicFromDraftAndSelection(bl.atomicId)}
+                                    >
+                                      删除
+                                    </button>
+                                  </div>
+                                </li>
+                              ))}
+                            </ul>
+                          ) : null}
+                        </>
+                      ) : null}
+
+                      {sectionHasProjectExperience(s) ? (
+                        <>
+                          <div
+                            className={
+                              sectionHasKeyWorkExperience(s)
+                                ? 'text-sm font-semibold mt-3'
+                                : 'text-sm font-semibold'
+                            }
+                          >
+                            项目经历
+                          </div>
+                          <div className="space-y-2">
+                            {s.projectBlocks.map((p) => (
+                              <div
+                                key={p.id}
+                                className="rounded border border-slate-200 p-2"
                                 draggable
-                                onDragStart={() => setDragAtomic(bl.id)}
+                                onDragStart={() => setDragProject(p.id)}
                                 onDragOver={(e) => e.preventDefault()}
                                 onDrop={() => {
-                                  if (!dragAtomic || dragAtomic === bl.id) return
-                                  updateSection(s.workId, (origin) => ({
-                                    ...origin,
-                                    projectBlocks: origin.projectBlocks.map((x) => {
-                                      if (x.id !== p.id) return x
-                                      const from = x.bullets.findIndex((k) => k.id === dragAtomic)
-                                      const to = x.bullets.findIndex((k) => k.id === bl.id)
-                                      if (from < 0 || to < 0) return x
-                                      return { ...x, bullets: reorder(x.bullets, from, to) }
-                                    }),
-                                  }))
-                                  setDragAtomic(null)
+                                  if (!dragProject || dragProject === p.id) return
+                                  updateSection(s.workId, (origin) => {
+                                    const from = origin.projectBlocks.findIndex((x) => x.id === dragProject)
+                                    const to = origin.projectBlocks.findIndex((x) => x.id === p.id)
+                                    if (from < 0 || to < 0) return origin
+                                    return { ...origin, projectBlocks: reorder(origin.projectBlocks, from, to) }
+                                  })
+                                  setDragProject(null)
                                 }}
                               >
-                                <div className="flex items-start gap-2">
+                                <label className="mb-2 block">
+                                  <span className="mb-0.5 block text-xs font-medium text-slate-600">项目名称</span>
                                   <textarea
                                     rows={2}
-                                    className="w-full rounded border border-slate-300 px-2 py-1 text-xs"
-                                    value={bl.text}
+                                    className="w-full rounded border border-slate-300 px-2 py-1 text-sm font-semibold text-slate-900"
+                                    value={p.title}
                                     onChange={(e) =>
                                       updateSection(s.workId, (origin) => ({
                                         ...origin,
                                         projectBlocks: origin.projectBlocks.map((x) =>
-                                          x.id === p.id ? { ...x, bullets: x.bullets.map((k) => k.id === bl.id ? { ...k, text: e.target.value } : k) } : x,
+                                          x.id === p.id ? { ...x, title: e.target.value } : x,
                                         ),
                                       }))
                                     }
                                   />
-                                  <button
-                                    type="button"
-                                    className="rounded border border-slate-300 px-2 py-1 text-xs"
-                                    onClick={() => removeAtomicFromDraftAndSelection(bl.atomicId)}
-                                  >
-                                    删除
-                                  </button>
-                                </div>
-                              </li>
+                                </label>
+                                <ul className="list-disc space-y-1 pl-5 text-sm">
+                                  {p.bullets.map((bl) => (
+                                    <li
+                                      key={bl.id}
+                                      draggable
+                                      onDragStart={() => setDragAtomic(bl.id)}
+                                      onDragOver={(e) => e.preventDefault()}
+                                      onDrop={() => {
+                                        if (!dragAtomic || dragAtomic === bl.id) return
+                                        updateSection(s.workId, (origin) => ({
+                                          ...origin,
+                                          projectBlocks: origin.projectBlocks.map((x) => {
+                                            if (x.id !== p.id) return x
+                                            const from = x.bullets.findIndex((k) => k.id === dragAtomic)
+                                            const to = x.bullets.findIndex((k) => k.id === bl.id)
+                                            if (from < 0 || to < 0) return x
+                                            return { ...x, bullets: reorder(x.bullets, from, to) }
+                                          }),
+                                        }))
+                                        setDragAtomic(null)
+                                      }}
+                                    >
+                                      <div className="flex items-start gap-2">
+                                        <textarea
+                                          rows={2}
+                                          className="w-full rounded border border-slate-300 px-2 py-1 text-xs"
+                                          value={bl.text}
+                                          onChange={(e) =>
+                                            updateSection(s.workId, (origin) => ({
+                                              ...origin,
+                                              projectBlocks: origin.projectBlocks.map((x) =>
+                                                x.id === p.id ? { ...x, bullets: x.bullets.map((k) => k.id === bl.id ? { ...k, text: e.target.value } : k) } : x,
+                                              ),
+                                            }))
+                                          }
+                                        />
+                                        <button
+                                          type="button"
+                                          className="rounded border border-slate-300 px-2 py-1 text-xs"
+                                          onClick={() => removeAtomicFromDraftAndSelection(bl.atomicId)}
+                                        >
+                                          删除
+                                        </button>
+                                      </div>
+                                    </li>
+                                  ))}
+                                </ul>
+                              </div>
                             ))}
-                          </ul>
-                        </div>
-                      ))}
-                    </div>
-                  ) : null}
-
-                  {s.displayType === '简单 bullet point' ? (
-                    <ul className="list-disc space-y-1 pl-5 text-sm">
-                      {s.bullets.map((bl) => (
-                        <li key={bl.id} draggable onDragStart={() => setDragAtomic(bl.id)} onDragOver={(e) => e.preventDefault()} onDrop={() => {
-                          if (!dragAtomic || dragAtomic === bl.id) return
-                          updateSection(s.workId, (origin) => {
-                            const from = origin.bullets.findIndex((x) => x.id === dragAtomic)
-                            const to = origin.bullets.findIndex((x) => x.id === bl.id)
-                            if (from < 0 || to < 0) return origin
-                            return { ...origin, bullets: reorder(origin.bullets, from, to) }
-                          })
-                          setDragAtomic(null)
-                        }}>
-                          <div className="flex items-start gap-2">
-                            <textarea
-                              rows={2}
-                              className="w-full rounded border border-slate-300 px-2 py-1 text-xs"
-                              value={bl.text}
-                              onChange={(e) => updateSection(s.workId, (origin) => ({ ...origin, bullets: origin.bullets.map((x) => x.id === bl.id ? { ...x, text: e.target.value } : x) }))}
-                            />
-                            <button
-                              type="button"
-                              className="rounded border border-slate-300 px-2 py-1 text-xs"
-                              onClick={() => removeAtomicFromDraftAndSelection(bl.atomicId)}
-                            >
-                              删除
-                            </button>
                           </div>
-                        </li>
-                      ))}
-                    </ul>
+                        </>
+                      ) : null}
+                    </>
                   ) : null}
                 </article>
               ))}
@@ -1350,6 +2102,180 @@ export function ResumeBuilderPage() {
 
         </section>
       </div>
+
+      {aiMatchModalOpen && aiMatchResult ? (
+        <div
+          className="fixed inset-0 z-[550] flex items-center justify-center bg-slate-900/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="ai-match-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) closeAiMatchModal()
+          }}
+        >
+          <div
+            className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="border-b border-slate-200 px-5 py-4">
+              <h2 id="ai-match-modal-title" className="text-base font-semibold text-slate-900">
+                AI 推荐确认
+              </h2>
+              <p className="mt-1 text-xs text-slate-500">
+                可勾选或取消勾选推荐项；确认后将按当前勾选生成简历；关闭则不应用任何更改。
+              </p>
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+              <div className="mb-4">
+                <div className="mb-2 text-sm font-semibold text-slate-900">AI 总结</div>
+                {aiMatchResult.summary ? (
+                  <div className="rounded-lg border border-slate-100 bg-slate-50/80 p-3 text-sm text-slate-800">
+                    <p className="whitespace-pre-wrap leading-relaxed">{aiMatchResult.summary}</p>
+                  </div>
+                ) : (
+                  <p className="text-sm text-slate-500">（无）</p>
+                )}
+              </div>
+              <div className="mb-4">
+                <div className="mb-2 text-sm font-semibold text-slate-900">推荐能力模块</div>
+                {aiMatchResult.recommendedCapabilities.length === 0 ? (
+                  <p className="text-sm text-slate-500">（无）</p>
+                ) : (
+                  <ul className="space-y-2">
+                    {aiMatchResult.recommendedCapabilities.map((c, idx) => {
+                      const ck = `c-${idx}`
+                      return (
+                        <li key={ck} className="rounded-lg border border-slate-100 bg-white p-3 text-sm">
+                          <label className="flex cursor-pointer gap-3">
+                            <input
+                              type="checkbox"
+                              className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-300 text-slate-900"
+                              checked={aiPanelCapChecked[ck] !== false}
+                              onChange={(e) =>
+                                setAiPanelCapChecked((prev) => ({ ...prev, [ck]: e.target.checked }))
+                              }
+                            />
+                            <span className="min-w-0 flex-1">
+                              <span className="font-medium text-slate-900">{c.name}</span>
+                              <div className="mt-1 text-sm leading-relaxed text-slate-600">
+                                <span className="font-medium text-slate-700">AI 推荐理由：</span>
+                                {c.reason}
+                              </div>
+                            </span>
+                          </label>
+                        </li>
+                      )
+                    })}
+                  </ul>
+                )}
+              </div>
+              <div className="mb-1">
+                <div className="mb-2 text-sm font-semibold text-slate-900">按公司推荐</div>
+                {aiMatchModalByCompany.length === 0 ? (
+                  <p className="text-sm text-slate-500">（无核心成果与原子经历推荐）</p>
+                ) : (
+                  <div className="space-y-5">
+                    {aiMatchModalByCompany.map((group) => (
+                      <div key={group.workId}>
+                        <div className="mb-2 border-b border-slate-200 pb-1 text-sm font-semibold text-slate-900">
+                          {group.companyName}
+                        </div>
+                        {group.coreRows.length > 0 ? (
+                          <div className="mb-3">
+                            <div className="mb-1.5 text-xs font-semibold text-slate-600">【核心成果】</div>
+                            <ul className="space-y-2">
+                              {group.coreRows.map(({ rec, index, description }) => {
+                                const kk = `k-${index}`
+                                return (
+                                  <li key={kk} className="rounded-lg border border-slate-100 bg-white p-3 text-sm">
+                                    <label className="flex cursor-pointer gap-3">
+                                      <input
+                                        type="checkbox"
+                                        className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-300 text-slate-900"
+                                        checked={aiPanelCoreChecked[kk] !== false}
+                                        onChange={(e) =>
+                                          setAiPanelCoreChecked((prev) => ({ ...prev, [kk]: e.target.checked }))
+                                        }
+                                      />
+                                      <span className="min-w-0 flex-1">
+                                        <div className="text-sm leading-relaxed text-slate-800">{description}</div>
+                                        <div className="mt-1 text-sm leading-relaxed text-slate-600">
+                                          <span className="font-medium text-slate-700">AI 推荐理由：</span>
+                                          {rec.reason}
+                                        </div>
+                                      </span>
+                                    </label>
+                                  </li>
+                                )
+                              })}
+                            </ul>
+                          </div>
+                        ) : null}
+                        {group.atomRows.length > 0 ? (
+                          <div>
+                            <div className="mb-1.5 text-xs font-semibold text-slate-600">【原子经历】</div>
+                            <ul className="space-y-2">
+                              {group.atomRows.map(({ rec, index }) => {
+                                const atom = atoms.find((x) => x.id === rec.id)
+                                const statement = atom?.statement ?? '（本地无此 id，确认时将忽略）'
+                                const ak = `a-${index}`
+                                return (
+                                  <li key={ak} className="rounded-lg border border-slate-100 bg-white p-3 text-sm">
+                                    <label className="flex cursor-pointer gap-3">
+                                      <input
+                                        type="checkbox"
+                                        className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-300 text-slate-900"
+                                        checked={aiPanelAtomChecked[ak] !== false}
+                                        onChange={(e) =>
+                                          setAiPanelAtomChecked((prev) => ({ ...prev, [ak]: e.target.checked }))
+                                        }
+                                      />
+                                      <span className="min-w-0 flex-1">
+                                        <div className="text-sm leading-relaxed text-slate-800">{statement}</div>
+                                        <div className="mt-1 text-sm leading-relaxed text-slate-600">
+                                          <span className="font-medium text-slate-700">AI 推荐理由：</span>
+                                          {rec.reason}
+                                        </div>
+                                      </span>
+                                    </label>
+                                  </li>
+                                )
+                              })}
+                            </ul>
+                          </div>
+                        ) : null}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+            <p className="border-t border-slate-100 px-5 py-2 text-xs text-slate-500">
+              生成后仍可回到「原子经历选择区」手动添加或取消其他原子经历。
+            </p>
+            {aiMatchError ? (
+              <div className="border-t border-red-100 bg-red-50 px-5 py-2 text-sm text-red-800">{aiMatchError}</div>
+            ) : null}
+            <div className="flex flex-wrap justify-end gap-2 border-t border-slate-200 bg-slate-50/80 px-5 py-4">
+              <button
+                type="button"
+                onClick={closeAiMatchModal}
+                className="rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50"
+              >
+                关闭
+              </button>
+              <button
+                type="button"
+                onClick={confirmAiMatchAndBuildResume}
+                disabled={aiMatchLoading}
+                className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-60"
+              >
+                确认并生成简历
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       {pdfLoading ? (
         <div

@@ -2,14 +2,17 @@ import { NavLink, Outlet } from 'react-router-dom'
 
 const dataManagementItems = [
   { to: '/data/personal-info', label: '个人信息' },
+  { to: '/data/education', label: '教育经历' },
   { to: '/data/work-experience', label: '工作经历' },
   { to: '/data/key-achievements', label: '核心成果' },
   { to: '/data/atomic-experiences', label: '原子经历' },
   { to: '/data/capabilities', label: '标签配置' },
-  { to: '/data/education', label: '教育经历' },
+  { to: '/data/resume-smart-import', label: '简历智能导入' },
 ] as const
 
 const toolItems = [{ to: '/resume', label: '简历生成器' }] as const
+
+const aiCapabilityItems = [{ to: '/ai/settings', label: 'AI 设置' }] as const
 
 const backupItems = [{ to: '/backup', label: '数据备份与恢复', end: true as const }] as const
 
@@ -65,6 +68,15 @@ export function AppLayout() {
                 </div>
                 <nav className="space-y-1">
                   {toolItems.map((item) => (
+                    <NavItem key={item.to} to={item.to} label={item.label} />
+                  ))}
+                </nav>
+              </section>
+
+              <section>
+                <div className="mb-2 text-xs font-semibold text-slate-500">AI 能力</div>
+                <nav className="space-y-1">
+                  {aiCapabilityItems.map((item) => (
                     <NavItem key={item.to} to={item.to} label={item.label} />
                   ))}
                 </nav>

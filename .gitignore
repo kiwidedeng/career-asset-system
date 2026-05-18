@@ -12,6 +12,13 @@ dist
 dist-ssr
 *.local
 
+# Secrets & local env (never commit API keys)
+.env
+.env.local
+*.env
+ai-config.json
+secrets.json
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
@@ -22,3 +29,5 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+server/node_modules
+career-asset-backup.json

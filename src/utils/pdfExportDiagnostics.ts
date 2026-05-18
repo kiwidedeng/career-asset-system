@@ -1,15 +1,12 @@
 import { ENABLE_PDF_NUMBER_BOLD } from '../constants/pdfExportFlags'
 import type { ResumePDFData } from '../components/resume/ResumePDFDocument'
+import { getPersonalResumeSkillLines, normalizePersonalInfoFromStorage } from './personalInfoStorage'
+import { filterDisplayableCapabilityTags } from './resumeCoreCapabilityAggregate'
+import { coreAchievementLinesToTexts } from './resumeDraftCoreLines'
+import { sectionHasKeyWorkExperience, sectionHasProjectExperience } from './resumeKeyWorkVisibility'
 
 /** Same capture group as TextWithBoldNumbers in ResumePDFDocument — used only for diagnostics. */
 const DIGIT_SPLIT = /(\d+(?:[.,]\d+)?%?)/g
-
-function parseTags(raw: string) {
-  return raw
-    .split(/[，,]/)
-    .map((item) => item.trim())
-    .filter(Boolean)
-}
 
 function splitPartsCount(s: string): number {
   return (s || '').split(DIGIT_SPLIT).length
@@ -37,13 +34,19 @@ export function logPdfExportDiagnostics(data: ResumePDFData): void {
   countLine(`E-Mail：${personal.email || '-'}`)
   if (personal.intro) countLine(String(personal.intro))
 
-  const core = (Array.isArray(data.selectedCapabilities) ? data.selectedCapabilities : []).join(' ｜ ') || '-'
-  countLine('能力标签')
-  countLine(`核心能力：${core}`)
-  const dataSkillsText = parseTags(typeof personal.dataSkills === 'string' ? personal.dataSkills : '').join(' ｜ ') || '-'
-  const langText = parseTags(typeof personal.languageSkills === 'string' ? personal.languageSkills : '').join(' ｜ ') || '-'
-  countLine(`数据分析能力：${dataSkillsText}`)
-  countLine(`语言能力：${langText}`)
+  const personalNorm = normalizePersonalInfoFromStorage(personal)
+  const resumeCoreCaps = filterDisplayableCapabilityTags(data.selectedCapabilities)
+  const extraSkillRows = getPersonalResumeSkillLines(personalNorm)
+  const showCapabilitySection = resumeCoreCaps.length > 0 || extraSkillRows.length > 0
+  if (showCapabilitySection) {
+    countLine('能力标签')
+    if (resumeCoreCaps.length) {
+      countLine(`核心能力：${resumeCoreCaps.join(' ｜ ')}`)
+    }
+    for (const row of extraSkillRows) {
+      countLine(`${row.label}：${row.value}`)
+    }
+  }
 
   countLine('工作经历')
   let abilityBlockCount = 0
@@ -52,7 +55,7 @@ export function logPdfExportDiagnostics(data: ResumePDFData): void {
   let coreAchievementLineCount = 0
 
   for (const s of sections) {
-    const coreAchievements = Array.isArray(s?.coreAchievements) ? s.coreAchievements : []
+    const coreTexts = coreAchievementLinesToTexts(s?.coreAchievements)
     const abilityBlocks = Array.isArray(s?.abilityBlocks) ? s.abilityBlocks : []
     const projectBlocks = Array.isArray(s?.projectBlocks) ? s.projectBlocks : []
     const bullets = Array.isArray(s?.bullets) ? s.bullets : []
@@ -61,29 +64,37 @@ export function logPdfExportDiagnostics(data: ResumePDFData): void {
     countLine(s?.companyTitle || '')
     countLine(s?.timeText || '')
     countLine(s?.departmentPosition || '')
-    if (s?.roleSummary) countLine(s.roleSummary)
+    if (String(s?.roleSummary ?? '').trim()) countLine(String(s.roleSummary))
 
-    if (coreAchievements.length) {
+    if (coreTexts.length) {
       countLine('核心成果：')
-      for (const t of coreAchievements) {
+      for (const t of coreTexts) {
         coreAchievementLineCount += 1
         bulletRowCount += 1
         countLine(t)
       }
     }
 
-    countLine('关键工作：')
-    if (displayType === '能力结构') {
-      abilityBlockCount += abilityBlocks.length
-      for (const b of abilityBlocks) {
-        countLine(b.title || '')
-        const bls = Array.isArray(b.bullets) ? b.bullets : []
-        for (const bl of bls) {
+    if (sectionHasKeyWorkExperience(s)) {
+      countLine('关键工作：')
+      if (displayType === '能力结构') {
+        abilityBlockCount += abilityBlocks.length
+        for (const b of abilityBlocks) {
+          countLine(b.title || '')
+          const bls = Array.isArray(b.bullets) ? b.bullets : []
+          for (const bl of bls) {
+            bulletRowCount += 1
+            countLine(bl.text || '')
+          }
+        }
+      } else {
+        for (const bl of bullets) {
           bulletRowCount += 1
           countLine(bl.text || '')
         }
       }
-    } else if (displayType === '项目结构') {
+    }
+    if (sectionHasProjectExperience(s)) {
       projectBlockCount += projectBlocks.length
       for (const p of projectBlocks) {
         countLine(p.title || '')
@@ -92,11 +103,6 @@ export function logPdfExportDiagnostics(data: ResumePDFData): void {
           bulletRowCount += 1
           countLine(bl.text || '')
         }
-      }
-    } else {
-      for (const bl of bullets) {
-        bulletRowCount += 1
-        countLine(bl.text || '')
       }
     }
   }

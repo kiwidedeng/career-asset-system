@@ -64,33 +64,93 @@ function buildDefaultResultTags(): ResultTagConfig[] {
   }))
 }
 
+function normalizeCapabilitiesFromUnknownArray(parsed: unknown[]): Capability[] {
+  return parsed
+    .map((item) => {
+      if (!item || typeof item !== 'object') return null
+      const record = item as Record<string, unknown>
+      const name = String(record.name ?? '').trim()
+      if (!name) return null
+      return {
+        id: String(record.id ?? crypto.randomUUID()),
+        name,
+        description: String(record.description ?? '').trim(),
+        useAsResumeModule: Boolean(record.useAsResumeModule ?? true),
+      } as Capability
+    })
+    .filter(Boolean) as Capability[]
+}
+
 export function CapabilitiesPage() {
   const [items, setItems] = useState<Capability[]>(() => {
-    const parsed = getStorageData<unknown[]>(
-      STORAGE_KEYS.abilityConfigs,
-      [],
-      [LEGACY_STORAGE_KEYS.abilityConfigs],
-    )
-    if (!Array.isArray(parsed) || parsed.length === 0) return buildDefaultCapabilities()
-    const normalized = parsed
-      .map((item) => {
-        if (!item || typeof item !== 'object') return null
-        const record = item as Record<string, unknown>
-        const name = String(record.name ?? '').trim()
-        if (!name) return null
-        return {
-          id: String(record.id ?? crypto.randomUUID()),
-          name,
-          description: String(record.description ?? '').trim(),
-          useAsResumeModule: Boolean(record.useAsResumeModule ?? true),
-        } as Capability
-      })
-      .filter(Boolean) as Capability[]
-    return normalized.length > 0 ? normalized : buildDefaultCapabilities()
+    const newKey = STORAGE_KEYS.abilityConfigs
+    const legacyKey = LEGACY_STORAGE_KEYS.abilityConfigs
+
+    let raw: string | null = null
+    try {
+      raw = localStorage.getItem(newKey)
+    } catch {
+      return buildDefaultCapabilities()
+    }
+
+    if (raw === null) {
+      let legacyRaw: string | null = null
+      try {
+        legacyRaw = localStorage.getItem(legacyKey)
+      } catch {
+        return buildDefaultCapabilities()
+      }
+      if (legacyRaw === null || legacyRaw === '') {
+        return buildDefaultCapabilities()
+      }
+      let legacyParsed: unknown
+      try {
+        legacyParsed = JSON.parse(legacyRaw)
+      } catch {
+        return buildDefaultCapabilities()
+      }
+      if (!Array.isArray(legacyParsed)) {
+        return buildDefaultCapabilities()
+      }
+      const migrated = normalizeCapabilitiesFromUnknownArray(legacyParsed)
+      try {
+        setStorageData(newKey, migrated)
+      } catch {
+        // ignore
+      }
+      return migrated
+    }
+
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(raw)
+    } catch {
+      return buildDefaultCapabilities()
+    }
+    if (!Array.isArray(parsed)) {
+      return buildDefaultCapabilities()
+    }
+    return normalizeCapabilitiesFromUnknownArray(parsed)
   })
   const [resultTags, setResultTags] = useState<ResultTagConfig[]>(() => {
-    const parsed = getStorageData<unknown[]>(STORAGE_KEYS.resultTagConfigs, [])
-    if (!Array.isArray(parsed) || parsed.length === 0) return buildDefaultResultTags()
+    let raw: string | null = null
+    try {
+      raw = localStorage.getItem(STORAGE_KEYS.resultTagConfigs)
+    } catch {
+      return buildDefaultResultTags()
+    }
+    if (raw === null) {
+      return buildDefaultResultTags()
+    }
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(raw)
+    } catch {
+      return buildDefaultResultTags()
+    }
+    if (!Array.isArray(parsed)) {
+      return buildDefaultResultTags()
+    }
     const normalized = parsed
       .map((item) => {
         if (!item || typeof item !== 'object') return null
@@ -103,7 +163,7 @@ export function CapabilitiesPage() {
         } as ResultTagConfig
       })
       .filter(Boolean) as ResultTagConfig[]
-    return normalized.length > 0 ? normalized : buildDefaultResultTags()
+    return normalized
   })
 
   const [form, setForm] = useState<CapabilityForm>(DEFAULT_FORM)
@@ -118,20 +178,10 @@ export function CapabilitiesPage() {
   const [resultTagErrorMessage, setResultTagErrorMessage] = useState('')
 
   useEffect(() => {
-    if (items.length === 0) {
-      setItems(buildDefaultCapabilities())
-    }
-  }, [])
-
-  useEffect(() => {
     setStorageData(STORAGE_KEYS.abilityConfigs, items)
   }, [items])
 
   useEffect(() => {
-    if (resultTags.length === 0) {
-      setResultTags(buildDefaultResultTags())
-      return
-    }
     setStorageData(STORAGE_KEYS.resultTagConfigs, resultTags)
   }, [resultTags])
 
@@ -298,10 +348,29 @@ export function CapabilitiesPage() {
     setResultTags((prev) => prev.filter((item) => item.id !== id))
   }
 
+  const handleResetTagConfigPage = () => {
+    if (!window.confirm('确定清空能力标签与结果标签配置吗？清空后不会自动恢复默认标签。此操作不可撤销。')) return
+    setItems([])
+    setResultTags([])
+    resetForm()
+    closeDrawer()
+    resetResultTagForm()
+    closeResultDrawer()
+  }
+
   return (
     <div className="space-y-6">
-      <div className="space-y-1">
-        <h1 className="text-xl font-semibold text-slate-900">能力及结果标签配置</h1>
+      <div className="flex items-start justify-between gap-4">
+        <div className="space-y-1">
+          <h1 className="text-xl font-semibold text-slate-900">能力及结果标签配置</h1>
+        </div>
+        <button
+          type="button"
+          onClick={handleResetTagConfigPage}
+          className="shrink-0 rounded-md border border-slate-300 px-4 py-2 text-sm text-slate-700 hover:bg-slate-100"
+        >
+          重置
+        </button>
       </div>
 
       <section className="space-y-4">

@@ -38,6 +38,10 @@ const parseJsonOrNull = <T>(raw: string | null): T | null => {
   }
 }
 
+/**
+ * 构建职业资产备份 JSON。
+ * 注意：故意不包含 aiProvider / aiApiKey / aiBaseUrl / aiModel 等本地 AI 私密配置，避免随备份泄露。
+ */
 export function buildCareerAssetBackup(): CareerAssetBackupV1 {
   const sectionOrder = parseJsonOrNull<string[]>(readRaw(STORAGE_KEYS.resumeSectionOrder))
   const resumeVersionsBlob = parseJsonOrNull<unknown>(readRaw(STORAGE_KEYS.resumeVersions))

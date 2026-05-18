@@ -21,13 +21,20 @@ type AtomicExperience = {
   companyId: string
   companyName: string
   projectName: string
+  projectRole?: string
+  projectStartDate?: string
+  projectEndDate?: string
   primaryCapability: string
   secondaryCapabilities: string[]
   resultTag: ResultTag
   statement: string
 }
 
-type AtomicExperienceForm = Omit<AtomicExperience, 'id' | 'companyName'>
+type AtomicExperienceForm = Omit<AtomicExperience, 'id' | 'companyName'> & {
+  projectRole: string
+  projectStartDate: string
+  projectEndDate: string
+}
 
 type ImportPreviewRow = {
   rowNumber: number
@@ -39,6 +46,9 @@ const DEFAULT_FORM: AtomicExperienceForm = {
   name: '',
   companyId: '',
   projectName: '',
+  projectRole: '',
+  projectStartDate: '',
+  projectEndDate: '',
   primaryCapability: '',
   secondaryCapabilities: [],
   resultTag: '增长',
@@ -259,6 +269,9 @@ export function AtomicExperiencesPage() {
       name: form.name.trim(),
       companyId: form.companyId,
       projectName: form.projectName.trim(),
+      projectRole: form.projectRole.trim(),
+      projectStartDate: form.projectStartDate.trim(),
+      projectEndDate: form.projectEndDate.trim(),
       primaryCapability: form.primaryCapability.trim(),
       secondaryCapabilities: [...new Set(form.secondaryCapabilities.map((tag) => tag.trim()))]
         .filter(Boolean),
@@ -277,16 +290,30 @@ export function AtomicExperiencesPage() {
       ? getCompanyDisplayName(selectedCompany)
       : '未知公司'
 
+    const projectExtras =
+      normalized.projectName
+        ? {
+            projectRole: normalized.projectRole || undefined,
+            projectStartDate: normalized.projectStartDate || undefined,
+            projectEndDate: normalized.projectEndDate || undefined,
+          }
+        : {
+            projectRole: undefined,
+            projectStartDate: undefined,
+            projectEndDate: undefined,
+          }
+
     if (editingId) {
       setItems((prev) =>
         prev.map((item) =>
-          item.id === editingId ? { ...item, ...normalized, companyName } : item,
+          item.id === editingId ? { ...item, ...normalized, ...projectExtras, companyName } : item,
         ),
       )
     } else {
       const newItem: AtomicExperience = {
         id: crypto.randomUUID(),
         ...normalized,
+        ...projectExtras,
         companyName,
       }
       setItems((prev) => [newItem, ...prev])
@@ -300,6 +327,9 @@ export function AtomicExperiencesPage() {
       name: item.name,
       companyId: item.companyId,
       projectName: item.projectName,
+      projectRole: item.projectRole ?? '',
+      projectStartDate: item.projectStartDate ?? '',
+      projectEndDate: item.projectEndDate ?? '',
       primaryCapability: item.primaryCapability,
       secondaryCapabilities: item.secondaryCapabilities,
       resultTag: item.resultTag,
@@ -393,6 +423,9 @@ export function AtomicExperiencesPage() {
           name: String(row['原子经历名称'] ?? '').trim(),
           companyId: matchedCompany?.id ?? '',
           projectName: String(row['项目名称'] ?? '').trim(),
+          projectRole: String(row['项目角色'] ?? '').trim(),
+          projectStartDate: String(row['项目开始'] ?? '').trim(),
+          projectEndDate: String(row['项目结束'] ?? '').trim(),
           primaryCapability,
           secondaryCapabilities,
           resultTag,
@@ -470,6 +503,14 @@ export function AtomicExperiencesPage() {
     XLSX.writeFile(workbook, '原子经历导入模板.xlsx')
   }
 
+  const handleResetAtomicExperiencesData = () => {
+    if (!window.confirm('确定清空所有原子经历吗？此操作不可撤销。')) return
+    setItems([])
+    setEditingId(null)
+    setForm(DEFAULT_FORM)
+    setIsFormDrawerOpen(false)
+  }
+
   return (
     <div className="space-y-6">
       <div className="flex items-start justify-between gap-4">
@@ -477,6 +518,9 @@ export function AtomicExperiencesPage() {
           <h1 className="text-xl font-semibold text-slate-900">原子经历</h1>
           <p className="text-sm text-slate-600">
             管理可复用的简历 bullet point，是简历生成器的核心素材库。
+          </p>
+          <p className="text-xs text-slate-500">
+            通过「简历智能导入」写入的原子经历，可在本页继续补充能力主标签与能力辅标签。
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -578,7 +622,6 @@ export function AtomicExperiencesPage() {
                   <th className="px-3 py-2 font-medium">原子经历名称</th>
                   <th className="px-3 py-2 font-medium">所属公司</th>
                   <th className="px-3 py-2 font-medium">能力主标签</th>
-                  <th className="px-3 py-2 font-medium">能力辅标签</th>
                   <th className="px-3 py-2 font-medium">结果标签</th>
                   <th className="px-3 py-2 font-medium">原子经历一句话表达</th>
                   <th className="px-3 py-2 font-medium">操作</th>
@@ -590,20 +633,20 @@ export function AtomicExperiencesPage() {
                     <td className="px-3 py-2 align-top">
                       <div className="font-medium text-slate-900">{item.name}</div>
                       {item.projectName ? (
-                        <div className="mt-1 text-xs text-slate-500">项目：{item.projectName}</div>
+                        <span
+                          className="mt-1 inline-block rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-500"
+                          title="该条来自项目经历，完整项目名称请在编辑中查看"
+                        >
+                          项目制
+                        </span>
                       ) : null}
                     </td>
                     <td className="px-3 py-2 align-top text-slate-700">{item.companyName}</td>
                     <td className="px-3 py-2 align-top text-slate-700">{item.primaryCapability}</td>
-                    <td className="px-3 py-2 align-top text-slate-700">
-                      {item.secondaryCapabilities.length > 0
-                        ? item.secondaryCapabilities.join('、')
-                        : '-'}
-                    </td>
                     <td className="px-3 py-2 align-top text-slate-700">{item.resultTag}</td>
                     <td className="px-3 py-2 align-top text-slate-700">{item.statement}</td>
                     <td className="px-3 py-2 align-top">
-                      <div className="flex items-center gap-2">
+                      <div className="inline-flex flex-col gap-1">
                         <button
                           type="button"
                           onClick={() => handleEdit(item)}
@@ -626,6 +669,16 @@ export function AtomicExperiencesPage() {
             </table>
           </div>
         )}
+      </section>
+
+      <section className="border-t border-slate-200 pt-6">
+        <button
+          type="button"
+          onClick={handleResetAtomicExperiencesData}
+          className="rounded-md border border-slate-300 bg-white px-4 py-2 text-sm text-slate-700 hover:bg-slate-100"
+        >
+          重置原子经历
+        </button>
       </section>
 
       {isFormDrawerOpen ? (
@@ -686,6 +739,38 @@ export function AtomicExperiencesPage() {
                   placeholder="非项目制可留空"
                 />
               </label>
+
+              {form.projectName.trim() ? (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <label className="space-y-1 sm:col-span-3">
+                    <span className="text-sm text-slate-700">项目角色（可选）</span>
+                    <input
+                      className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm outline-none focus:border-slate-500"
+                      value={form.projectRole}
+                      onChange={(event) => updateFormField('projectRole', event.target.value)}
+                      placeholder="如：负责人"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-sm text-slate-700">项目开始（可选）</span>
+                    <input
+                      className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm outline-none focus:border-slate-500"
+                      value={form.projectStartDate}
+                      onChange={(event) => updateFormField('projectStartDate', event.target.value)}
+                      placeholder="如：2020.01"
+                    />
+                  </label>
+                  <label className="space-y-1 sm:col-span-2">
+                    <span className="text-sm text-slate-700">项目结束（可选）</span>
+                    <input
+                      className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm outline-none focus:border-slate-500"
+                      value={form.projectEndDate}
+                      onChange={(event) => updateFormField('projectEndDate', event.target.value)}
+                      placeholder="如：2020.06"
+                    />
+                  </label>
+                </div>
+              ) : null}
 
               <label className="space-y-1">
                 <span className="text-sm text-slate-700">能力主标签 *</span>
