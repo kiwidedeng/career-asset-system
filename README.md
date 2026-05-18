@@ -1,174 +1,184 @@
-# Career Asset System
+Career Asset System
 
-一个本地优先的职业资产管理系统，用于结构化管理个人经历，并根据不同岗位快速生成定制化简历。
-
-## 为什么做这个系统
-
-当工作经历越来越多之后，针对不同岗位反复修改简历会变得非常低效。
-
-很多经历本质上是重复的，只是在不同岗位里需要强调不同的重点。
-
-所以我尝试把自己的经历做成一种“原子化管理”的形式，再通过能力标签、结果标签和岗位匹配规则，去灵活组合生成不同版本的简历。
-
-这个系统也是我第一次通过 AI + Cursor 的方式完整做出来的产品，目前仍在持续迭代中。
-
----
-
-## 产品截图
-
-### 数据管理
-
-![数据管理](./screenshots/data-management.png)
-
-### 原子经历填写
-
-![原子经历填写](./screenshots/atomic-editor.png)
-
-### 原子经历选择
-
-![原子经历选择](./screenshots/atomic-selection.png)
-
-### JD 信息解析
-
-![JD 信息解析](./screenshots/jd-parser.png)
-
-### 简历生成编辑
-
-![简历生成编辑](./screenshots/resume-builder.png)
-
-### 简历模板展示
-
-![简历模板展示](./screenshots/resume-template.png)
-
----
-
-## 核心能力
-
-- 个人职业资产管理
-- 原子经历拆分与管理
-- 能力标签 / 结果标签体系
-- 基于岗位 JD 的原子经历匹配
-- 多版本简历快速生成
-- 简历拖拽编辑
-- PDF 导出
-- JSON 数据备份与恢复
-- 本地优先的数据管理方式
-
----
-
-## 系统结构
-
-所有数据默认存储在浏览器本地 localStorage 中。
-
-系统目前主要分为三部分：
-
-### 数据管理
-
-用于维护：
-
-- 个人信息
-- 工作经历
-- 核心成果
-- 原子经历
-- 标签配置
-- 教育经历
-
-### 工具
-
-目前包含：
-
-- 简历生成器
-
-### 备份
+AI 驱动的本地化职业资产管理与简历生成系统。
 
 支持：
 
-- JSON 导出
-- JSON 导入恢复
+* AI 简历解析
+* 职业资产管理
+* 原子经历沉淀
+* 能力标签体系
+* 项目经历管理
+* JD 匹配
+* PDF 简历导出
+* 本地化 AI 配置
 
----
+⸻
 
-## 本地启动
+项目截图（建议补充）
 
-**普通使用推荐执行 `npm run start:all`**：一条命令同时启动 Vite 前端与 PDF 导出服务（Puppeteer），即可在浏览器里完整使用系统（含 PDF 导出）。
+建议后续在 README 中加入：
 
-首次克隆后建议按顺序执行：
+1. AI 简历解析页
+2. 原子经历管理页
+3. 简历编辑器
+4. PDF 导出效果
+5. 能力标签体系
 
-```bash
+⸻
+
+核心功能
+
+1. AI 简历解析
+
+支持上传 PDF 简历，通过 OpenAI Compatible API 自动解析：
+
+* 工作经历
+* 核心成果
+* 原子经历
+* 项目经历
+* 能力标签
+* 结果标签
+
+并自动导入本地职业资产库。
+
+⸻
+
+2. 职业资产管理
+
+支持：
+
+* 个人信息管理
+* 教育经历管理
+* 工作经历管理
+* 核心成果管理
+* 原子经历管理
+* 能力标签配置
+* 结果标签配置
+
+所有数据默认本地存储，无需数据库。
+
+⸻
+
+3. 原子经历体系
+
+支持：
+
+* 原子经历沉淀
+* 能力标签关联
+* 项目经历归属
+* 项目与关键工作混合展示
+* 简历模块化复用
+
+⸻
+
+4. 智能简历生成
+
+支持：
+
+* 模块化简历编辑
+* 项目经历 + 关键工作混合展示
+* 自定义简历结构
+* PDF 导出
+* HTML/PDF 双渲染
+
+⸻
+
+5. 本地化 AI 配置
+
+支持 OpenAI Compatible API：
+
+* OpenAI
+* DeepSeek
+* OpenRouter
+* MiniMax
+* Moonshot
+* SiliconFlow
+
+特点：
+
+* API Key 本地存储
+* 不依赖云数据库
+* 不上传用户数据
+* 支持自定义 Base URL 与 Model
+
+⸻
+
+技术栈
+
+前端：
+
+* React
+* TypeScript
+* Vite
+* Framer Motion
+
+PDF：
+
+* @react-pdf/renderer
+* html2canvas
+
+AI：
+
+* OpenAI Compatible Chat Completions API
+
+数据存储：
+
+* localStorage
+
+⸻
+
+本地启动
+
+1. 安装依赖
+
 npm install
-npm --prefix server install
+
+⸻
+
+2. 启动前端
+
+npm run dev
+
+⸻
+
+3. 启动 PDF 服务
+
+npm run pdf:server
+
+⸻
+
+4. 同时启动前后端
+
 npm run start:all
-```
 
-然后在浏览器打开：
+⸻
 
-```text
-http://localhost:5173
-```
+项目特点
 
-### 分别启动（可选）
+* 本地优先（Local First）
+* AI 驱动职业资产沉淀
+* 面向长期职业复利
+* 可扩展的能力标签体系
+* 原子化简历资产管理
+* 非 SaaS 化设计
 
-以下脚本仍会保留，便于你只跑前端或只调试 PDF 服务：
+⸻
 
-- `npm run dev`：仅启动 Vite 前端。
-- `npm run pdf:server`：仅启动 PDF 导出服务（`server` 目录）。
+Roadmap
 
-### PDF 服务与 Chrome 路径
+* AI 简历解析
+* PDF 简历导出
+* JD 匹配
+* 原子经历系统
+* 项目经历体系
+* 多模板简历
+* AI 原子经历优化
+* 多语言简历
+* 云同步（可选）
 
-项目使用 Puppeteer 在本地生成 PDF。若本机 Chrome 路径与默认不一致，可在启动 PDF 服务或一键启动时通过环境变量指定，例如：
+⸻
 
-```bash
-CHROME_PATH="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" npm run start:all
-```
+License
 
-或仅启动 PDF 服务时：
-
-```bash
-CHROME_PATH="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" npm run pdf:server
-```
-
----
-
-## Demo 数据
-
-项目提供了一份 demo 数据：
-
-`public/demo-career-asset-backup.json`
-
-你可以在系统“备份”页面中导入体验。
-
----
-
-## 自定义匹配规则
-
-岗位匹配规则位于：
-
-`src/config/matchRules.json`
-
-你可以根据自己的行业、岗位和经历自由修改。
-
----
-
-## 技术栈
-
-- React
-- TypeScript
-- Vite
-- TailwindCSS
-- Puppeteer
-
----
-
-## 当前阶段
-
-当前项目仍然是一个持续迭代中的本地 MVP。
-
-后续会继续优化：
-
-- 原子经历管理
-- 标签体系
-- 简历匹配逻辑
-- 能力可视化
-- 开源体验
-
-欢迎一起交流和提建议。
+MIT
